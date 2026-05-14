@@ -1,0 +1,200 @@
+# Mavuno Import API
+
+This package exposes a Mavuno-facing FastAPI service for receiving ATI farmer and
+household records in batches.
+
+The API maps the public Mavuno payload into the ATI legacy field layout and stores
+both the raw payload and mapped payload in PostgreSQL. It does not call Odoo over
+XML-RPC on the batch import path.
+
+## Database storage
+
+`POST /mavuno/imports/batch` inserts records into a staging table. By default the
+table is `mavuno_import_records`, and the API creates it automatically when
+`MAVUNO_DATABASE_CREATE_TABLES=true`.
+
+Each row stores:
+
+- `raw_payload`: the incoming Mavuno record payload
+- `mapped_payload`: the normalized ATI payload produced by `payload_mapper.py`
+- extracted searchable columns such as `given_name`, `family_name`,
+  `gf_name_eng`, `phone`, `region`, `uid`, and `odk_reference_id`
+
+## Environment variables
+
+Set these before running the API:
+
+- `DATABASE_URL`: PostgreSQL connection URL, for example `postgresql://user:pass@127.0.0.1:5432/bun`
+- Or set `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER`, and `DATABASE_PASSWORD`
+- `MAVUNO_DATABASE_TABLE`: staging table name, default `mavuno_import_records`
+- `MAVUNO_DATABASE_CREATE_TABLES`: auto-create the staging table, default `true`
+- `MAVUNO_IMPORT_WRITE_TARGET`: `staging` by default, or `odoo_direct` to write
+  directly to Odoo PostgreSQL tables
+- `MAVUNO_IMPORT_XMLID`: importer XMLID, default `g2p_odk_importer_ati.fp_odk_import`
+- `MAVUNO_API_KEY`: optional API key. When set, protected endpoints require
+  `X-Mavuno-Api-Key`.
+- `MAVUNO_AUTH_REQUIRED`: set to `true` to fail closed if `MAVUNO_API_KEY` is
+  missing.
+- `MAVUNO_API_HOST`: FastAPI bind host, default `0.0.0.0`
+- `MAVUNO_API_PORT`: FastAPI bind port, default `8010`
+
+You can keep these in a local `.env` file by copying `.env.example` to `.env`.
+
+## Endpoints
+
+- `GET /mavuno/health`
+- `GET /mavuno/importer`
+- `GET /mavuno/imports/template`
+- `POST /mavuno/imports/batch`
+
+`GET /mavuno/importer`, `GET /mavuno/imports/template`, and
+`POST /mavuno/imports/batch` require the `X-Mavuno-Api-Key` header when
+`MAVUNO_API_KEY` is configured. `GET /mavuno/health` stays public for uptime
+checks.
+
+Example:
+
+```powershell
+Invoke-RestMethod `
+  -Method Post `
+  -Uri http://127.0.0.1:8010/mavuno/imports/batch `
+  -Headers @{ "X-Mavuno-Api-Key" = "your-secret-key" } `
+  -ContentType "application/json" `
+  -InFile .\sample_direct_db_payload.json
+```
+
+## Template endpoint
+
+`GET /mavuno/imports/template` returns a complete example payload structure, including:
+
+- `farmer.production.land_information`
+- `farmer.production.crop_information`
+- `farmer.production.livestock_information`
+- `additional_farmers`
+
+Use that endpoint, or the checked-in [json_template.json](json_template.json), as the source of truth for the current request shape.
+
+## Batch request structure
+
+```json
+{
+  "batch_reference": "mavuno-batch-2026-03-19-001",
+  "chunk_size": 50,
+  "stop_on_error": false,
+  "import_xmlid": "g2p_odk_importer_ati.fp_odk_import",
+  "records": [
+    {
+      "record_id": "mavuno-0001",
+      "payload": {
+        "submission": {
+          "submitted_at": "2026-03-19T10:00:00Z",
+          "enumerator": {
+            "name": "MAVUNO SYNC",
+            "external_id": "mavuno-sync",
+            "device_id": "mavuno-device-001"
+          }
+        },
+        "household": {
+          "is_household_head": true,
+          "registration_links": {
+            "member_registered": false,
+            "head_registered": false,
+            "member_reference_id": null
+          },
+          "summary": {
+            "size_of_family": 6,
+            "number_of_children": 3,
+            "number_of_males": 3,
+            "number_of_females": 3
+          }
+        },
+        "farmer": {
+          "reference_id": "ABC-1234-5678-9012-3456-789012",
+          "national_id": {
+            "type": "uid",
+            "value": "1234 5678 9012"
+          },
+          "names": {
+            "english": {
+              "given": "ABEBE",
+              "family": "KASSA",
+              "grandfather": "TESFAYE"
+            }
+          },
+          "production": {
+            "land_information": [],
+            "crop_information": [],
+            "livestock_information": []
+          }
+        },
+        "additional_farmers": [
+          {
+            "relationship_to_head": "Wife"
+          },
+          {
+            "relationship_to_head": "Brother"
+          }
+        ]
+      }
+    }
+  ]
+}
+```
+
+## Notes on payloads
+
+- `payload` is the public Mavuno shape, grouped into `submission`, `household`, `farmer`, and `additional_farmers`.
+- `land_information`, `crop_information`, and `livestock_information` stay inside each farmer under `production`.
+- Only send `additional_farmers` when the main `farmer` is the household head.
+- The API converts this cleaner structure into the ATI importer's internal layout before storing it.
+- The OpenAPI example, `/mavuno/imports/template`, and `json_template.json` expose the full nested structure.
+- `chunk_size` controls how many records the API processes per response chunk.
+- Failures are isolated per record. If `stop_on_error` is `false`, the API keeps
+  processing the remaining records and reports partial failures.
+- For land certificates sent by Mavuno, you can provide inline objects like:
+
+```json
+{
+  "filename": "cert.pdf",
+  "data_base64": "JVBERi0xLjcK..."
+}
+```
+
+## Direct Odoo table writes
+
+Set `MAVUNO_IMPORT_WRITE_TARGET=odoo_direct` to bypass the staging table and
+write the mapped payload directly to the Odoo PostgreSQL tables.
+
+The first direct-write implementation imports the main farmer into `res_partner`
+and writes core related rows for `g2p.reg.id`, `g2p.phone.number`,
+`g2p.land.information`, `g2p.crop.information`, `g2p.livestock.information`,
+enumerator data, locations, and supported many-to-many lookup fields.
+
+Direct SQL does not execute Odoo ORM business logic. Test this mode only against
+a disposable copy of the Odoo database until the full mapping and update policy
+has been verified.
+
+## Run With uv
+
+```bash
+uv sync
+uv run mavuno-import-api
+```
+
+For local development with autoreload:
+
+```bash
+uv run uvicorn mavuno_import_api.main:app --host 0.0.0.0 --port 8010 --reload --env-file .env
+```
+
+If you are using the Windows virtualenv directly instead of `uv`, run:
+
+```powershell
+.\venv\Scripts\uvicorn.exe mavuno_import_api.main:app --app-dir src --host 0.0.0.0 --port 8010 --reload --env-file .env
+```
+
+You can also run it as a module:
+
+```bash
+uv run python -m mavuno_import_api
+```

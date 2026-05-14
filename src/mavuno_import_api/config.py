@@ -1,0 +1,65 @@
+from dataclasses import dataclass
+from functools import lru_cache
+import os
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_int(name: str, default: int) -> int:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return int(value)
+
+
+@dataclass(frozen=True)
+class Settings:
+    mavuno_import_xmlid: str
+    mavuno_api_host: str
+    mavuno_api_port: int
+    log_level: str
+    reload: bool
+    api_key: str
+    auth_required: bool
+    import_write_target: str
+    database_url: str
+    database_table: str
+    database_create_tables: bool
+
+    @property
+    def database_configured(self) -> bool:
+        return bool(self.database_url)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    database_url = os.getenv("DATABASE_URL", "")
+    if not database_url and os.getenv("DATABASE_NAME"):
+        host = os.getenv("DATABASE_HOST", "127.0.0.1")
+        port = os.getenv("DATABASE_PORT", "5432")
+        name = os.getenv("DATABASE_NAME", "")
+        user = os.getenv("DATABASE_USER", "")
+        password = os.getenv("DATABASE_PASSWORD", "")
+        database_url = f"postgresql://{user}:{password}@{host}:{port}/{name}"
+
+    return Settings(
+        mavuno_import_xmlid=os.getenv(
+            "MAVUNO_IMPORT_XMLID",
+            "g2p_odk_importer_ati.fp_odk_import",
+        ),
+        mavuno_api_host=os.getenv("MAVUNO_API_HOST", os.getenv("API_HOST", "0.0.0.0")),
+        mavuno_api_port=_env_int("MAVUNO_API_PORT", _env_int("API_PORT", 8010)),
+        log_level=os.getenv("MAVUNO_API_LOG_LEVEL", os.getenv("API_LOG_LEVEL", "INFO")),
+        reload=_env_bool("MAVUNO_API_RELOAD", _env_bool("API_RELOAD", False)),
+        api_key=os.getenv("MAVUNO_API_KEY", "").strip(),
+        auth_required=_env_bool("MAVUNO_AUTH_REQUIRED", False),
+        import_write_target=os.getenv("MAVUNO_IMPORT_WRITE_TARGET", "staging").strip().lower(),
+        database_url=database_url,
+        database_table=os.getenv("MAVUNO_DATABASE_TABLE", "mavuno_import_records"),
+        database_create_tables=_env_bool("MAVUNO_DATABASE_CREATE_TABLES", True),
+    )

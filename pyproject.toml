@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mavuno-import-api"
+version = "0.1.0"
+description = "FastAPI batch import API for Mavuno into OpenG2P ATI"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi>=0.110,<1",
+  "uvicorn[standard]>=0.29,<1",
+  "psycopg[binary]>=3.1,<4",
+]
+
+[project.scripts]
+mavuno-import-api = "mavuno_import_api.main:run"
+
+[dependency-groups]
+dev = []
+
+[tool.uv]
+package = true
+
+[tool.setuptools.package-dir]
+"" = "src"
+
+[tool.setuptools.packages.find]
+where = ["src"]

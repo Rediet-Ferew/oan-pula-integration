@@ -1,0 +1,645 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any
+import json
+import re
+
+from .config import Settings
+
+
+_UID_RE = re.compile(r"^\d{4} \d{4} \d{4}$")
+_RID_RE = re.compile(r"^\d{29}$")
+_DIGITS_RE = re.compile(r"\D+")
+
+
+@dataclass(frozen=True)
+class DirectImportResult:
+    partner_id: int
+    partner_name: str | None
+    created: bool
+
+
+class OdooDirectDatabase:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        if not settings.database_configured:
+            raise RuntimeError("DATABASE_URL or DATABASE_NAME must be set.")
+
+    def import_farmer(self, payload: dict[str, Any]) -> DirectImportResult:
+        _validate_farmer_payload(payload)
+        with self._connect() as connection:
+            try:
+                with connection.cursor() as cursor:
+                    helper = _Writer(cursor)
+                    partner_id = helper.find_existing_partner(payload)
+                    created = partner_id is None
+                    if partner_id is None:
+                        partner_id = helper.create_partner(payload)
+                    else:
+                        helper.update_partner(partner_id, payload)
+
+                    helper.upsert_ids(partner_id, payload)
+                    helper.upsert_phones(partner_id, payload)
+                    helper.upsert_land(partner_id, payload.get("land_information_ids") or [])
+                    helper.upsert_crops(partner_id, payload.get("crop_information_ids") or [])
+                    helper.upsert_livestock(partner_id, payload.get("livestock_information_ids") or [])
+                    helper.replace_many2many(partner_id, payload)
+
+                    cursor.execute("SELECT name FROM res_partner WHERE id = %s", (partner_id,))
+                    row = cursor.fetchone()
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+
+        return DirectImportResult(partner_id=partner_id, partner_name=row[0] if row else None, created=created)
+
+    def _connect(self):
+        try:
+            import psycopg
+        except ImportError as exc:
+            raise RuntimeError("psycopg is not installed. Install project dependencies first.") from exc
+
+        return psycopg.connect(self.settings.database_url)
+
+
+class _Writer:
+    def __init__(self, cursor):
+        self.cursor = cursor
+
+    def find_existing_partner(self, payload: dict[str, Any]) -> int | None:
+        candidates = [
+            ("Farmer ODK ACK ID", payload.get("odk_reference_id")),
+            ("Mavuno Farmer ID", _mavuno_farm_id(payload)),
+            ("UID", payload.get("uid")),
+            ("RID", payload.get("rid")),
+            ("FAN", payload.get("fan")),
+        ]
+        for id_type, value in candidates:
+            if not value:
+                continue
+            self.cursor.execute(
+                """
+                SELECT reg.partner_id
+                FROM g2p_reg_id reg
+                JOIN g2p_id_type typ ON typ.id = reg.id_type
+                WHERE typ.name = %s AND reg.value = %s
+                ORDER BY reg.id
+                LIMIT 1
+                """,
+                (id_type, value),
+            )
+            row = self.cursor.fetchone()
+            if row:
+                return row[0]
+        return None
+
+    def create_partner(self, payload: dict[str, Any]) -> int:
+        values = self._partner_values(payload)
+        columns = list(values)
+        placeholders = ["%s"] * len(columns)
+        self.cursor.execute(
+            f"""
+            INSERT INTO res_partner ({", ".join(columns)})
+            VALUES ({", ".join(placeholders)})
+            RETURNING id
+            """,
+            [values[column] for column in columns],
+        )
+        partner_id = self.cursor.fetchone()[0]
+        self.cursor.execute(
+            "UPDATE res_partner SET commercial_partner_id = %s WHERE id = %s",
+            (partner_id, partner_id),
+        )
+        return partner_id
+
+    def update_partner(self, partner_id: int, payload: dict[str, Any]) -> None:
+        values = self._partner_values(payload)
+        values.pop("create_date", None)
+        values["write_date"] = datetime.utcnow()
+        assignments = [f"{column} = %s" for column in values]
+        self.cursor.execute(
+            f"UPDATE res_partner SET {', '.join(assignments)} WHERE id = %s",
+            [values[column] for column in values] + [partner_id],
+        )
+
+    def _partner_values(self, payload: dict[str, Any]) -> dict[str, Any]:
+        coordinates = (payload.get("farmer_location") or {}).get("coordinates") or []
+        longitude = coordinates[0] if len(coordinates) >= 2 else None
+        latitude = coordinates[1] if len(coordinates) >= 2 else None
+        birthdate = _parse_date(payload.get("birthdate")) or _birthdate_from_age(payload.get("age"))
+        name = _clean_text(payload.get("name")) or _compose_name(payload)
+        now = datetime.utcnow()
+
+        return {
+            "company_id": self._default_company_id(),
+            "name": name,
+            "complete_name": name,
+            "given_name": _clean_text(payload.get("given_name")),
+            "family_name": _clean_text(payload.get("family_name")),
+            "gf_name_eng": _clean_text(payload.get("gf_name_eng")),
+            "first_name_amh": _clean_text(payload.get("first_name_amh")),
+            "family_name_amh": _clean_text(payload.get("family_name_amh")),
+            "gf_name_amh": _clean_text(payload.get("gf_name_amh")),
+            "first_name_other": _clean_text(payload.get("first_name_other")),
+            "family_name_other": _clean_text(payload.get("family_name_other")),
+            "gf_name_other": _clean_text(payload.get("gf_name_other")),
+            "gender": _selection(payload.get("gender")),
+            "birthdate": birthdate,
+            "age_int": _to_int(payload.get("age")),
+            "email": _clean_text(payload.get("email")),
+            "phone": _primary_phone(payload),
+            "mobile": _primary_phone(payload),
+            "is_registrant": True,
+            "is_group": False,
+            "is_company": False,
+            "active": True,
+            "is_farmer": _selection(payload.get("is_farmer")) or "yes",
+            "hh_is_household_head": _selection(payload.get("hh_is_household_head")),
+            "has_national_id": _selection(payload.get("has_national_id")),
+            "has_personal_phone": _selection(payload.get("has_personal_phone")),
+            "is_disabled": _selection(payload.get("is_disabled")),
+            "is_psnp_user": _to_bool(payload.get("is_psnp_user")),
+            "farming_type": _selection(payload.get("farming_type")),
+            "martial_status": _selection(payload.get("martial_status")),
+            "education": _normalize_education(payload.get("education")),
+            "size_of_family": _to_int(payload.get("size_of_family")),
+            "number_of_children_in_family": _to_int(payload.get("number_of_children_in_family")),
+            "number_of_males_in_family": _to_int(payload.get("number_of_males_in_family")),
+            "number_of_females_in_family": _to_int(payload.get("number_of_females_in_family")),
+            "region": self._resolve_lookup("g2p_region", payload.get("region")),
+            "zone": self._resolve_lookup("g2p_zone", payload.get("zone")),
+            "woreda": self._resolve_lookup("g2p_woreda", payload.get("woreda")),
+            "kebele": self._resolve_lookup("g2p_kebele", payload.get("kebele")),
+            "\"primary_Language\"": self._resolve_lookup("g2p_lang", payload.get("primary_Language")),
+            "primary_cooperatives": self._resolve_lookup("g2p_primary_cooperative", payload.get("primary_cooperatives")),
+            "cooperative_unions": self._resolve_lookup("g2p_cooperative_union", payload.get("cooperative_unions")),
+            "primary_commodity": self._resolve_lookup("g2p_primary_commodity", payload.get("primary_commodity")),
+            "do_you_use_fertilizer": _selection(payload.get("do_you_use_fertilizer")),
+            "do_you_use_pesticide": _selection(payload.get("do_you_use_pesticide")),
+            "do_you_use_insecticide": _selection(payload.get("do_you_use_insecticide")),
+            "do_you_use_improved_seed": _selection(payload.get("do_you_use_improved_seed")),
+            "access_to_machinery": _selection(payload.get("access_to_machinery")),
+            "has_finance_access": _selection(payload.get("has_finance_access")),
+            "partner_longitude": longitude,
+            "partner_latitude": latitude,
+            "enumerator_id": self._get_or_create_enumerator(payload),
+            "additional_g2p_info": _jsonb(_additional_info(payload)),
+            "source": None,
+            "create_date": now,
+            "write_date": now,
+        }
+
+    def upsert_ids(self, partner_id: int, payload: dict[str, Any]) -> None:
+        ids = [
+            ("Farmer ODK ACK ID", payload.get("odk_reference_id")),
+            ("Mavuno Farmer ID", _mavuno_farm_id(payload)),
+            ("UID", payload.get("uid")),
+            ("RID", payload.get("rid")),
+            ("FAN", payload.get("fan")),
+        ]
+        for type_name, value in ids:
+            if not value:
+                continue
+            type_id = self._id_type(type_name)
+            self.cursor.execute(
+                """
+                INSERT INTO g2p_reg_id (partner_id, id_type, value, status, create_date, write_date)
+                SELECT %s, %s, %s, 'valid', %s, %s
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM g2p_reg_id
+                    WHERE partner_id = %s AND id_type = %s AND value = %s
+                )
+                """,
+                (partner_id, type_id, value, datetime.utcnow(), datetime.utcnow(), partner_id, type_id, value),
+            )
+
+    def upsert_phones(self, partner_id: int, payload: dict[str, Any]) -> None:
+        country_id = self._country_id("ET")
+        for phone in payload.get("phone_ids") or []:
+            phone_no = _normalize_phone(phone.get("phone_no"))
+            phone_type = _selection(phone.get("phone_type")) or "primary"
+            if not phone_no:
+                continue
+            self.cursor.execute(
+                """
+                INSERT INTO g2p_phone_number (
+                    partner_id, phone_no, phone_sanitized, phone_type, country_id, create_date, write_date
+                )
+                SELECT %s, %s, %s, %s, %s, %s, %s
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM g2p_phone_number
+                    WHERE partner_id = %s AND phone_no = %s AND phone_type = %s
+                )
+                """,
+                (
+                    partner_id,
+                    f"+{phone_no}",
+                    phone_no,
+                    phone_type,
+                    country_id,
+                    datetime.utcnow(),
+                    datetime.utcnow(),
+                    partner_id,
+                    f"+{phone_no}",
+                    phone_type,
+                ),
+            )
+
+    def upsert_land(self, partner_id: int, items: list[dict[str, Any]]) -> None:
+        for item in items:
+            land_id = item.get("land_id") or item.get("hh_member_land_id")
+            values = {
+                "ownership_type": _normalize_land_ownership(item.get("land_ownership") or item.get("hh_member_land_ownership")),
+                "total_land_area": _to_decimal(item.get("total_land_area") or item.get("hh_member_total_land_area")) or Decimal("0"),
+                "land_kebele": self._resolve_lookup("g2p_kebele", item.get("land_kebele") or item.get("hh_member_land_kebele")),
+                "land_id": land_id,
+                "certficate_provided": _land_certificate_provided(item),
+                "integration_status": _land_integration_status(item),
+            }
+            if land_id:
+                self.cursor.execute(
+                    """
+                    UPDATE g2p_land_information
+                    SET ownership_type = %s,
+                        total_land_area = %s,
+                        land_kebele = %s,
+                        certficate_provided = %s,
+                        integration_status = %s,
+                        write_date = %s
+                    WHERE partner_id = %s AND land_id = %s
+                    """,
+                    (
+                        values["ownership_type"],
+                        values["total_land_area"],
+                        values["land_kebele"],
+                        values["certficate_provided"],
+                        values["integration_status"],
+                        datetime.utcnow(),
+                        partner_id,
+                        land_id,
+                    ),
+                )
+                if self.cursor.rowcount:
+                    continue
+            self.cursor.execute(
+                """
+                INSERT INTO g2p_land_information (
+                    partner_id,
+                    ownership_type,
+                    total_land_area,
+                    land_kebele,
+                    land_id,
+                    certficate_provided,
+                    integration_status,
+                    create_date,
+                    write_date
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    partner_id,
+                    values["ownership_type"],
+                    values["total_land_area"],
+                    values["land_kebele"],
+                    land_id,
+                    values["certficate_provided"],
+                    values["integration_status"],
+                    datetime.utcnow(),
+                    datetime.utcnow(),
+                ),
+            )
+
+    def upsert_crops(self, partner_id: int, items: list[dict[str, Any]]) -> None:
+        for item in items:
+            crop_id = self._resolve_lookup("g2p_crop", item.get("crop_name") or item.get("hh_member_crop_name"), required=True)
+            collected_gc = _parse_date(item.get("crop_date") or item.get("hh_member_crop_date"))
+            self.cursor.execute(
+                """
+                INSERT INTO g2p_crop_information (partner_id, crop, collected_gc, create_date, write_date)
+                SELECT %s, %s, %s, %s, %s
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM g2p_crop_information WHERE partner_id = %s AND crop = %s
+                )
+                """,
+                (partner_id, crop_id, collected_gc, datetime.utcnow(), datetime.utcnow(), partner_id, crop_id),
+            )
+            if self.cursor.rowcount == 0:
+                self.cursor.execute(
+                    """
+                    UPDATE g2p_crop_information
+                    SET collected_gc = COALESCE(%s, collected_gc), write_date = %s
+                    WHERE partner_id = %s AND crop = %s
+                    """,
+                    (collected_gc, datetime.utcnow(), partner_id, crop_id),
+                )
+
+    def upsert_livestock(self, partner_id: int, items: list[dict[str, Any]]) -> None:
+        for item in items:
+            livestock_type = self._resolve_lookup(
+                "g2p_livestock_type",
+                item.get("animal") or item.get("hh_member_animal"),
+                required=True,
+            )
+            count = _to_int(item.get("num_animals") or item.get("hh_member_num_animals")) or 0
+            self.cursor.execute(
+                """
+                INSERT INTO g2p_livestock_information (
+                    partner_id, livestock_type, number_of_livestock, create_date, write_date
+                )
+                SELECT %s, %s, %s, %s, %s
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM g2p_livestock_information
+                    WHERE partner_id = %s AND livestock_type = %s
+                )
+                """,
+                (partner_id, livestock_type, count, datetime.utcnow(), datetime.utcnow(), partner_id, livestock_type),
+            )
+            if self.cursor.rowcount == 0:
+                self.cursor.execute(
+                    """
+                    UPDATE g2p_livestock_information
+                    SET number_of_livestock = %s, write_date = %s
+                    WHERE partner_id = %s AND livestock_type = %s
+                    """,
+                    (count, datetime.utcnow(), partner_id, livestock_type),
+                )
+
+    def replace_many2many(self, partner_id: int, payload: dict[str, Any]) -> None:
+        mappings = [
+            ("hh_income_type", "g2p_hh_income", "g2p_hh_income_res_partner_rel", "g2p_hh_income_id"),
+            ("type_of_machinery", "g2p_machinery", "g2p_machinery_res_partner_rel", "g2p_machinery_id"),
+            ("finance_accesses", "g2p_finance_access", "g2p_finance_access_res_partner_rel", "g2p_finance_access_id"),
+        ]
+        for payload_key, lookup_table, rel_table, rel_column in mappings:
+            ids = [self._resolve_lookup(lookup_table, value) for value in _split_codes(payload.get(payload_key))]
+            ids = [value for value in ids if value]
+            self.cursor.execute(f"DELETE FROM {rel_table} WHERE res_partner_id = %s", (partner_id,))
+            for lookup_id in ids:
+                self.cursor.execute(
+                    f"INSERT INTO {rel_table} (res_partner_id, {rel_column}) VALUES (%s, %s)",
+                    (partner_id, lookup_id),
+                )
+
+        self._replace_water_sources(partner_id, payload.get("crop_water_sources"), "crop_water", "crop_water_source_rel")
+        self._replace_water_sources(partner_id, payload.get("livestock_water_sources"), "livestock_water", "livestock_water_source_rel")
+
+    def _replace_water_sources(self, partner_id: int, values: Any, rel_table: str, partner_column: str) -> None:
+        ids = [self._resolve_lookup("g2p_water_source", value) for value in _split_codes(values)]
+        ids = [value for value in ids if value]
+        self.cursor.execute(f"DELETE FROM {rel_table} WHERE {partner_column} = %s", (partner_id,))
+        for lookup_id in ids:
+            self.cursor.execute(
+                f"INSERT INTO {rel_table} ({partner_column}, g2p_water_source_id) VALUES (%s, %s)",
+                (partner_id, lookup_id),
+            )
+
+    def _resolve_lookup(self, table: str, value: Any, *, required: bool = False) -> int | None:
+        value = _clean_text(value)
+        if not value:
+            if required:
+                raise ValueError(f"Missing required lookup value for {table}")
+            return None
+        self.cursor.execute(
+            f"""
+            SELECT id FROM {table}
+            WHERE lower(code) = lower(%s) OR lower(name::text) = lower(%s)
+            ORDER BY CASE WHEN lower(code) = lower(%s) THEN 0 ELSE 1 END, id
+            LIMIT 1
+            """,
+            (value, value, value),
+        )
+        row = self.cursor.fetchone()
+        if row:
+            return row[0]
+        if required:
+            raise ValueError(f"Could not resolve {table} lookup value: {value}")
+        return None
+
+    def _id_type(self, name: str) -> int:
+        self.cursor.execute("SELECT id FROM g2p_id_type WHERE name = %s LIMIT 1", (name,))
+        row = self.cursor.fetchone()
+        if not row:
+            raise ValueError(f"Missing Odoo ID type: {name}")
+        return row[0]
+
+    def _country_id(self, code: str) -> int | None:
+        self.cursor.execute("SELECT id FROM res_country WHERE code = %s LIMIT 1", (code,))
+        row = self.cursor.fetchone()
+        return row[0] if row else None
+
+    def _default_company_id(self) -> int:
+        self.cursor.execute("SELECT id FROM res_company ORDER BY id LIMIT 1")
+        row = self.cursor.fetchone()
+        if not row:
+            raise ValueError("No res_company row exists; cannot create res_partner directly.")
+        return row[0]
+
+    def _get_or_create_enumerator(self, payload: dict[str, Any]) -> int | None:
+        name = _clean_text(payload.get("data_enumerator_name"))
+        user_id = _clean_text(payload.get("data_enumerator_odk_id"))
+        if not name and not user_id:
+            return None
+        self.cursor.execute(
+            """
+            SELECT id FROM g2p_enumerator
+            WHERE COALESCE(enumerator_user_id, '') = COALESCE(%s, '')
+              AND COALESCE(name, '') = COALESCE(%s, '')
+            ORDER BY id
+            LIMIT 1
+            """,
+            (user_id, name),
+        )
+        row = self.cursor.fetchone()
+        if row:
+            return row[0]
+        self.cursor.execute(
+            """
+            INSERT INTO g2p_enumerator (name, enumerator_user_id, data_collection_date, create_date, write_date)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (name, user_id, _parse_date(payload.get("odk_submission_date") or payload.get("submission_time")), datetime.utcnow(), datetime.utcnow()),
+        )
+        return self.cursor.fetchone()[0]
+
+
+def _validate_farmer_payload(payload: dict[str, Any]) -> None:
+    if not _clean_text(payload.get("given_name")) or not _clean_text(payload.get("family_name")):
+        raise ValueError("Farmer payload must include given_name and family_name.")
+    uid = payload.get("uid")
+    rid = payload.get("rid")
+    if uid and not _UID_RE.match(str(uid)):
+        formatted = _format_uid(uid)
+        if not formatted:
+            raise ValueError(f"UID must match 0000 0000 0000: {uid}")
+        payload["uid"] = formatted
+    if rid and not _RID_RE.match(str(rid)):
+        raise ValueError(f"RID must be exactly 29 digits: {rid}")
+    for phone in payload.get("phone_ids") or []:
+        if phone.get("phone_no") and not phone.get("phone_type"):
+            raise ValueError("Every phone row must include phone_type.")
+
+
+def _clean_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _selection(value: Any) -> str | None:
+    text = _clean_text(value)
+    return text.lower().replace(" ", "_") if text else None
+
+
+def _normalize_education(value: Any) -> str | None:
+    text = _selection(value)
+    if text == "can_read_write":
+        return "read_write"
+    if text and text.startswith("intermediary"):
+        return "intermediary"
+    return text
+
+
+def _normalize_land_ownership(value: Any) -> str:
+    text = _selection(value) or "owner"
+    if text == "crop_sharing":
+        return "crop_share"
+    return text
+
+
+def _land_certificate_provided(item: dict[str, Any]) -> bool | None:
+    certificate = item.get("land_certificate")
+    if certificate is None:
+        certificate = item.get("hh_member_land_certificate")
+    if isinstance(certificate, dict):
+        return True
+    return _to_bool(certificate)
+
+
+def _land_integration_status(item: dict[str, Any]) -> str | None:
+    narlais_match = item.get("land_narlais_match")
+    if narlais_match is None:
+        narlais_match = item.get("hh_member_land_narlais_match")
+    matched = _to_bool(narlais_match)
+    if matched is True:
+        return "valid"
+    if matched is False:
+        return "invalid"
+    return None
+
+
+def _format_uid(value: Any) -> str | None:
+    digits = _DIGITS_RE.sub("", str(value))
+    if len(digits) != 12:
+        return None
+    return f"{digits[0:4]} {digits[4:8]} {digits[8:12]}"
+
+
+def _normalize_phone(value: Any) -> str | None:
+    digits = _DIGITS_RE.sub("", str(value or ""))
+    return digits or None
+
+
+def _primary_phone(payload: dict[str, Any]) -> str | None:
+    for phone in payload.get("phone_ids") or []:
+        phone_no = _normalize_phone(phone.get("phone_no"))
+        if phone_no:
+            return f"+{phone_no}"
+    return None
+
+
+def _compose_name(payload: dict[str, Any]) -> str:
+    parts = [payload.get("given_name"), payload.get("family_name"), payload.get("gf_name_eng")]
+    return " ".join(str(part).strip() for part in parts if part)
+
+
+def _to_int(value: Any) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_bool(value: Any) -> bool | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in {"yes", "true", "1"}:
+        return True
+    if text in {"no", "false", "0"}:
+        return False
+    return None
+
+
+def _to_decimal(value: Any) -> Decimal | None:
+    if value in (None, ""):
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _parse_date(value: Any) -> date | None:
+    text = _clean_text(value)
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text).date()
+    except ValueError:
+        try:
+            return date.fromisoformat(text[:10])
+        except ValueError:
+            return None
+
+
+def _birthdate_from_age(age: Any) -> date | None:
+    age_int = _to_int(age)
+    if age_int is None:
+        return None
+    return date(datetime.utcnow().year - age_int, 9, 1)
+
+
+def _split_codes(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [_clean_text(item) for item in value if _clean_text(item)]
+    return [_clean_text(item) for item in str(value).split() if _clean_text(item)]
+
+
+def _additional_info(payload: dict[str, Any]) -> dict[str, Any] | None:
+    info = {}
+    other_income_type = _clean_text(payload.get("other_income_type"))
+    if other_income_type:
+        info["other_income_type"] = other_income_type
+    return info or None
+
+
+def _mavuno_farm_id(payload: dict[str, Any]) -> str | None:
+    metadata = payload.get("mavuno_source_metadata") or {}
+    if not isinstance(metadata, dict):
+        return None
+    return _clean_text(metadata.get("farm_id"))
+
+
+def _jsonb(value: Any) -> Any:
+    if value is None:
+        return None
+    try:
+        from psycopg.types.json import Jsonb
+
+        return Jsonb(value)
+    except ImportError:
+        return json.dumps(value)

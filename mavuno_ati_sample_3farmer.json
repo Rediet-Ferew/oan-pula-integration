@@ -1,0 +1,749 @@
+{
+  "source": "mavuno",
+  "batch_request_template": {
+    "batch_reference": "mavuno-batch-2026-04-16-001",
+    "chunk_size": 4,
+    "stop_on_error": false,
+    "records": [
+      {
+        "record_id": "mavuno-ET-a043bae1603803a8-1",
+        "payload": {
+          "submission": {
+            "submitted_at": "2026-04-16T05:14:24Z",
+            "response_id": "47378190-96da-1dac-72ff-5d2a386ecbe0",
+            "enumerator": {
+              "name": "Thomas Jones",
+              "coordinator": "Robert Wilson",
+              "organization": "ATI",
+              "device_id": "a20s",
+              "app_version": "4.12.6"
+            },
+            "boxes_pula_id": "ET_ATI_KH1DNMM"
+          },
+          "household": {
+            "is_household_head": true,
+            "registration_links": {
+              "member_registered": false,
+              "head_registered": null,
+              "member_reference_id": null,
+              "relationship_with_head": null,
+              "relationship_to_head": null,
+              "other_relationship_with_head": null,
+              "other_relationship_to_head": null
+            },
+            "summary": {
+              "size_of_family": 7,
+              "number_of_children": 6,
+              "number_of_males": 4,
+              "number_of_females": 3
+            }
+          },
+          "farmer": {
+            "reference_id": "ET-a043bae1603803a8",
+            "national_id": {
+              "type": "uid",
+              "value": "161849593103"
+            },
+            "names": {
+              "english": {
+                "given": "LINDA",
+                "family": "JACKSON",
+                "grandfather": "MILLER",
+                "full_name": "LINDA JACKSON MILLER"
+              },
+              "wolaytta": {
+                "given": "Emily",
+                "family": "Garcia",
+                "grandfather": "Davis"
+              },
+              "other": {
+                "given": null,
+                "family": null,
+                "grandfather": null
+              }
+            },
+            "demographics": {
+              "gender": "male",
+              "birthdate": null,
+              "age": 40,
+              "is_disabled": false,
+              "marital_status": "married",
+              "education": "illiterate",
+              "is_psnp_user": false
+            },
+            "contact": {
+              "has_personal_phone": false,
+              "phones": [
+                {
+                  "number": "+251941316475",
+                  "type": "primary"
+                }
+              ]
+            },
+            "location": {
+              "region": "South Ethiopia",
+              "zone": "Welaita",
+              "woreda": "Duguno Fango",
+              "kebele": "Sore",
+              "primary_language_code": "wal",
+              "coordinates": [
+                37.8885922,
+                12.6697383
+              ]
+            },
+            "livelihood": {
+              "farming_type": "crop_farming",
+              "income_sources": [
+                "crop_sale"
+              ],
+              "other_income_source": null
+            },
+            "production": {
+              "land_information": [
+                {
+                  "land_id": "70612013/00628",
+                  "ownership_type": "owner",
+                  "total_land_area": null,
+                  "kebele": "Sore",
+                  "certificate": true,
+                  "narlais_match": false
+                }
+              ],
+              "crop_information": [],
+              "livestock_information": []
+            }
+          },
+          "additional_farmers": [],
+          "survey_images": [
+            {
+              "label": "farmer_photo",
+              "url": "https://mavuno-files.s3-eu-west-1.amazonaws.com/survey-images/fab549f0-4bc8-4ae3-b888-2080a328e6e1/q_farmer_photo/2026-04-16-05-11-26.jpg"
+            },
+            {
+              "label": "field_photo",
+              "url": "https://mavuno-files.s3-eu-west-1.amazonaws.com/survey-images/fab549f0-4bc8-4ae3-b888-2080a328e6e1/q_field_photo/2026-04-16-05-11-26.jpg"
+            }
+          ],
+          "source_metadata": {
+            "response_id": "47378190-96da-1dac-72ff-5d2a386ecbe0",
+            "farm_id": "ET-a043bae1603803a8-1",
+            "cce_id": "35a240ae-5af3-0553-5ec4-2e0829a3b2e9",
+            "farmer_id": "5479144",
+            "project_id": "19410",
+            "uai_identifier": "Dugona(Duguno Fango)",
+            "questionnaire_version": 263,
+            "sync_source": "mavuno",
+            "is_test": false
+          }
+        }
+      },
+      {
+        "record_id": "mavuno-ET-ba1a8374eb35c0dc-1",
+        "payload": {
+          "submission": {
+            "submitted_at": "2026-04-15T19:41:32Z",
+            "response_id": "3602f8ac-10f1-bc81-448a-aa9e66b2bc5b",
+            "enumerator": {
+              "name": "Robert Clark",
+              "coordinator": "Jessica Miller",
+              "organization": "ATI",
+              "device_id": "HWSTK-HF",
+              "app_version": "4.12.6"
+            },
+            "boxes_pula_id": "ET_ATI_O6QJIUJ"
+          },
+          "household": {
+            "is_household_head": true,
+            "registration_links": {
+              "member_registered": false,
+              "head_registered": null,
+              "member_reference_id": null,
+              "relationship_with_head": null,
+              "relationship_to_head": null,
+              "other_relationship_with_head": null,
+              "other_relationship_to_head": null
+            },
+            "summary": {
+              "size_of_family": 5,
+              "number_of_children": 3,
+              "number_of_males": 3,
+              "number_of_females": 2
+            }
+          },
+          "farmer": {
+            "reference_id": "ET-ba1a8374eb35c0dc",
+            "national_id": {
+              "type": "fayda_qr",
+              "value": "32871012269166978480184514627"
+            },
+            "names": {
+              "english": {
+                "given": "LIAM",
+                "family": "JACKSON",
+                "grandfather": "THOMPSON",
+                "full_name": "LIAM JACKSON THOMPSON"
+              },
+              "afaan_oromoo": {
+                "given": "Olivia",
+                "family": "Hall",
+                "grandfather": "Moore"
+              },
+              "other": {
+                "given": null,
+                "family": null,
+                "grandfather": null
+              }
+            },
+            "demographics": {
+              "gender": "male",
+              "birthdate": null,
+              "age": 55,
+              "is_disabled": false,
+              "marital_status": "married",
+              "education": "can_read_write",
+              "is_psnp_user": false
+            },
+            "contact": {
+              "has_personal_phone": false,
+              "phones": [
+                {
+                  "number": "+251904828148",
+                  "type": "primary"
+                }
+              ]
+            },
+            "location": {
+              "region": "Oromia",
+              "zone": "Jimma",
+              "woreda": "Mana",
+              "kebele": "Kela Guda",
+              "primary_language_code": "om",
+              "coordinates": [
+                45.338338,
+                6.1897248
+              ]
+            },
+            "livelihood": {
+              "farming_type": "mixed_farming",
+              "income_sources": [
+                "mixed_farming"
+              ],
+              "other_income_source": null
+            },
+            "production": {
+              "land_information": [
+                {
+                  "land_id": "06/11/404",
+                  "ownership_type": "owner",
+                  "total_land_area": null,
+                  "kebele": "Kela Guda",
+                  "certificate": true,
+                  "narlais_match": false
+                },
+                {
+                  "land_id": "408",
+                  "ownership_type": "owner",
+                  "total_land_area": null,
+                  "kebele": "Kela Guda",
+                  "certificate": true,
+                  "narlais_match": false
+                },
+                {
+                  "land_id": "374",
+                  "ownership_type": "owner",
+                  "total_land_area": null,
+                  "kebele": "Kela Guda",
+                  "certificate": true,
+                  "narlais_match": false
+                },
+                {
+                  "land_id": "472",
+                  "ownership_type": "owner",
+                  "total_land_area": null,
+                  "kebele": "Kela Guda",
+                  "certificate": true,
+                  "narlais_match": false
+                },
+                {
+                  "land_id": "93",
+                  "ownership_type": "owner",
+                  "total_land_area": null,
+                  "kebele": "Kela Guda",
+                  "certificate": true,
+                  "narlais_match": false
+                },
+                {
+                  "land_id": "473",
+                  "ownership_type": "owner",
+                  "total_land_area": null,
+                  "kebele": "Kela Guda",
+                  "certificate": true,
+                  "narlais_match": false
+                }
+              ],
+              "crop_information": [],
+              "livestock_information": []
+            }
+          },
+          "additional_farmers": [],
+          "survey_images": [
+            {
+              "label": "farmer_photo",
+              "url": "https://mavuno-files.s3-eu-west-1.amazonaws.com/survey-images/2b790b63-7b61-4020-ace6-a07a7e3b1da4/q_farmer_photo/2026-04-15-08-22-28.jpg"
+            },
+            {
+              "label": "field_photo",
+              "url": "https://mavuno-files.s3-eu-west-1.amazonaws.com/survey-images/2b790b63-7b61-4020-ace6-a07a7e3b1da4/q_field_photo/2026-04-15-08-22-28.jpg"
+            }
+          ],
+          "source_metadata": {
+            "response_id": "3602f8ac-10f1-bc81-448a-aa9e66b2bc5b",
+            "farm_id": "ET-ba1a8374eb35c0dc-1",
+            "cce_id": "5fb8d16c-2720-797d-32eb-d6899be578c7",
+            "farmer_id": "3710343",
+            "project_id": "19410",
+            "uai_identifier": "Dowa(Mana)",
+            "questionnaire_version": 256,
+            "sync_source": "mavuno",
+            "is_test": false
+          }
+        }
+      },
+      {
+        "record_id": "mavuno-ET-8c8050eed40ef171-1",
+        "payload": {
+          "submission": {
+            "submitted_at": "2026-04-16T05:35:19Z",
+            "response_id": "2031d750-c40d-b9b4-885f-6e66c2b6d2c5",
+            "enumerator": {
+              "name": "Olivia Miller",
+              "coordinator": "William Harris",
+              "organization": "ATI",
+              "device_id": "TECNO-KC8",
+              "app_version": "4.12.6"
+            },
+            "boxes_pula_id": null
+          },
+          "household": {
+            "is_household_head": false,
+            "registration_links": {
+              "member_registered": false,
+              "head_registered": false,
+              "member_reference_id": null,
+              "relationship_with_head": "Son",
+              "relationship_to_head": null,
+              "other_relationship_with_head": null,
+              "other_relationship_to_head": null
+            },
+            "summary": {
+              "size_of_family": 1,
+              "number_of_children": 0,
+              "number_of_males": 1,
+              "number_of_females": 0
+            }
+          },
+          "farmer": {
+            "reference_id": "ET-8c8050eed40ef171",
+            "national_id": {
+              "type": "uid",
+              "value": "834657871331"
+            },
+            "names": {
+              "english": {
+                "given": "BARBARA",
+                "family": "CLARK",
+                "grandfather": "ROBINSON",
+                "full_name": "BARBARA CLARK ROBINSON"
+              },
+              "amharic": {
+                "given": "Joseph",
+                "family": "Thomas",
+                "grandfather": "Jackson"
+              },
+              "other": {
+                "given": null,
+                "family": null,
+                "grandfather": null
+              }
+            },
+            "demographics": {
+              "gender": "male",
+              "birthdate": null,
+              "age": 19,
+              "is_disabled": false,
+              "marital_status": "single",
+              "education": "intermediary (9-12)",
+              "is_psnp_user": false
+            },
+            "contact": {
+              "has_personal_phone": true,
+              "phones": [
+                {
+                  "number": "+251950983930",
+                  "type": "primary"
+                }
+              ]
+            },
+            "location": {
+              "region": "Amhara",
+              "zone": "North Gojjam",
+              "woreda": "Yilmana Densa",
+              "kebele": "Adet Ketema kebele 01",
+              "primary_language_code": "am",
+              "coordinates": [
+                40.1435516,
+                4.7347254
+              ]
+            },
+            "livelihood": {
+              "farming_type": "mixed_farming",
+              "income_sources": [
+                "other"
+              ],
+              "other_income_source": null
+            },
+            "production": {
+              "land_information": [
+                {
+                  "land_id": null,
+                  "ownership_type": "crop_sharing",
+                  "total_land_area": null,
+                  "kebele": "Adet Ketema kebele 01",
+                  "certificate": false,
+                  "narlais_match": null
+                }
+              ],
+              "crop_information": [],
+              "livestock_information": []
+            }
+          },
+          "additional_farmers": [],
+          "survey_images": [
+            {
+              "label": "farmer_photo",
+              "url": "https://mavuno-files.s3-eu-west-1.amazonaws.com/survey-images/22ea5bb1-df2c-445c-8c1f-4763c8f03dc3/q_farmer_photo/2026-04-16-11-33-11.jpg"
+            },
+            {
+              "label": "field_photo",
+              "url": "https://mavuno-files.s3-eu-west-1.amazonaws.com/survey-images/22ea5bb1-df2c-445c-8c1f-4763c8f03dc3/q_field_photo/2026-04-16-11-33-11.jpg"
+            }
+          ],
+          "source_metadata": {
+            "response_id": "2031d750-c40d-b9b4-885f-6e66c2b6d2c5",
+            "farm_id": "ET-8c8050eed40ef171-1",
+            "cce_id": "0f1259e0-a18f-f6b6-b535-106e122c9a56",
+            "farmer_id": "4841005",
+            "project_id": "19410",
+            "uai_identifier": null,
+            "questionnaire_version": 263,
+            "sync_source": "mavuno",
+            "is_test": false
+          }
+        }
+      },
+      {
+        "record_id": "mavuno-ET-1058478be93761a5-1",
+        "payload": {
+          "submission": {
+            "submitted_at": "2026-04-15T06:32:06Z",
+            "response_id": "baa4b71a-dd24-67ac-778e-edb3693dffbc",
+            "enumerator": {
+              "name": "Sarah Walker",
+              "coordinator": "Robert Martin",
+              "organization": "ATI",
+              "device_id": "TECNO-KC8",
+              "app_version": "4.12.6"
+            },
+            "boxes_pula_id": "ET_ATI_02DGTFG"
+          },
+          "household": {
+            "is_household_head": true,
+            "registration_links": {
+              "member_registered": false,
+              "head_registered": null,
+              "member_reference_id": null,
+              "relationship_with_head": null,
+              "relationship_to_head": null,
+              "other_relationship_with_head": null,
+              "other_relationship_to_head": null
+            },
+            "summary": {
+              "size_of_family": 5,
+              "number_of_children": 3,
+              "number_of_males": 3,
+              "number_of_females": 2
+            }
+          },
+          "farmer": {
+            "reference_id": "ET-1058478be93761a5",
+            "national_id": {
+              "type": "uid",
+              "value": "810801326773"
+            },
+            "names": {
+              "english": {
+                "given": "OLIVIA",
+                "family": "GARCIA",
+                "grandfather": "ROBINSON",
+                "full_name": "OLIVIA GARCIA ROBINSON"
+              },
+              "amharic": {
+                "given": "Patricia",
+                "family": "Williams",
+                "grandfather": "Hall"
+              },
+              "other": {
+                "given": null,
+                "family": null,
+                "grandfather": null
+              }
+            },
+            "demographics": {
+              "gender": "male",
+              "birthdate": null,
+              "age": 48,
+              "is_disabled": false,
+              "marital_status": "married",
+              "education": "basic",
+              "is_psnp_user": false
+            },
+            "contact": {
+              "has_personal_phone": true,
+              "phones": [
+                {
+                  "number": "+251960260647",
+                  "type": "primary"
+                }
+              ]
+            },
+            "location": {
+              "region": "Amhara",
+              "zone": "North Gojjam",
+              "woreda": "Yilmana Densa",
+              "kebele": "Konchgoshye",
+              "primary_language_code": "am",
+              "coordinates": [
+                42.169996,
+                9.8715789
+              ]
+            },
+            "livelihood": {
+              "farming_type": "mixed_farming",
+              "income_sources": [
+                "mixed_farming"
+              ],
+              "other_income_source": null
+            },
+            "production": {
+              "land_information": [
+                {
+                  "land_id": "AM/EE/105/27/990/02",
+                  "ownership_type": "owner",
+                  "total_land_area": null,
+                  "kebele": "Konchgoshye",
+                  "certificate": true,
+                  "narlais_match": false
+                },
+                {
+                  "land_id": "AM/EE/105/27/990/03",
+                  "ownership_type": "owner",
+                  "total_land_area": null,
+                  "kebele": "Konchgoshye",
+                  "certificate": true,
+                  "narlais_match": false
+                },
+                {
+                  "land_id": "AM/EE/105/27/990/04",
+                  "ownership_type": "owner",
+                  "total_land_area": null,
+                  "kebele": "Konchgoshye",
+                  "certificate": true,
+                  "narlais_match": false
+                }
+              ],
+              "crop_information": [],
+              "livestock_information": []
+            }
+          },
+          "additional_farmers": [
+            {
+              "relationship_to_head": "Son",
+              "membership_reference_id": "ET-1058478be93761a5",
+              "reference_id": "ET-4bbca7330b0507e8",
+              "national_id": {
+                "type": "uid",
+                "value": "913619399091"
+              },
+              "names": {
+                "english": {
+                  "given": "PATRICIA",
+                  "family": "JACKSON",
+                  "grandfather": "JOHNSON",
+                  "full_name": "PATRICIA JACKSON JOHNSON"
+                },
+                "amharic": {
+                  "given": "Charles",
+                  "family": "Moore",
+                  "grandfather": "Smith"
+                },
+                "other": {
+                  "given": null,
+                  "family": null,
+                  "grandfather": null
+                }
+              },
+              "demographics": {
+                "gender": "male",
+                "birthdate": null,
+                "age": 19,
+                "is_disabled": false,
+                "marital_status": "single",
+                "education": "intermediary (9-12)",
+                "is_psnp_user": false
+              },
+              "contact": {
+                "has_personal_phone": true,
+                "phones": [
+                  {
+                    "number": "+251969985435",
+                    "type": "primary"
+                  }
+                ]
+              },
+              "location": {
+                "region": "Amhara",
+                "zone": "North Gojjam",
+                "woreda": "Yilmana Densa",
+                "kebele": "Adet Ketema kebele 01",
+                "primary_language_code": "am",
+                "coordinates": [
+                  42.4597588,
+                  5.087469
+                ]
+              },
+              "livelihood": {
+                "farming_type": "mixed_farming",
+                "income_sources": [
+                  "other"
+                ],
+                "other_income_source": null
+              },
+              "production": {
+                "land_information": [
+                  {
+                    "land_id": null,
+                    "ownership_type": "crop_sharing",
+                    "total_land_area": null,
+                    "kebele": "Adet Ketema kebele 01",
+                    "certificate": false,
+                    "narlais_match": null
+                  }
+                ],
+                "crop_information": [],
+                "livestock_information": []
+              }
+            },
+            {
+              "relationship_to_head": "Daughter",
+              "membership_reference_id": "ET-1058478be93761a5",
+              "reference_id": "ET-36a45c17ff134eee",
+              "national_id": {
+                "type": "uid",
+                "value": "980841241182"
+              },
+              "names": {
+                "english": {
+                  "given": "BARBARA",
+                  "family": "MILLER",
+                  "grandfather": "THOMAS",
+                  "full_name": "BARBARA MILLER THOMAS"
+                },
+                "amharic": {
+                  "given": "Karen",
+                  "family": "Williams",
+                  "grandfather": "Harris"
+                },
+                "other": {
+                  "given": null,
+                  "family": null,
+                  "grandfather": null
+                }
+              },
+              "demographics": {
+                "gender": "female",
+                "birthdate": null,
+                "age": 30,
+                "is_disabled": false,
+                "marital_status": "single",
+                "education": "higher_education",
+                "is_psnp_user": false
+              },
+              "contact": {
+                "has_personal_phone": true,
+                "phones": [
+                  {
+                    "number": "+251944935348",
+                    "type": "primary"
+                  }
+                ]
+              },
+              "location": {
+                "region": "Amhara",
+                "zone": "North Gojjam",
+                "woreda": "Yilmana Densa",
+                "kebele": "Adet Ketema kebele 01",
+                "primary_language_code": "am",
+                "coordinates": [
+                  45.7667825,
+                  9.2071894
+                ]
+              },
+              "livelihood": {
+                "farming_type": "mixed_farming",
+                "income_sources": [
+                  "government_support"
+                ],
+                "other_income_source": null
+              },
+              "production": {
+                "land_information": [
+                  {
+                    "land_id": null,
+                    "ownership_type": "crop_sharing",
+                    "total_land_area": null,
+                    "kebele": "Adet Ketema kebele 01",
+                    "certificate": false,
+                    "narlais_match": null
+                  }
+                ],
+                "crop_information": [],
+                "livestock_information": []
+              }
+            }
+          ],
+          "survey_images": [
+            {
+              "label": "farmer_photo",
+              "url": "https://mavuno-files.s3-eu-west-1.amazonaws.com/survey-images/695173cd-d29e-4650-b87d-ea577f0b3181/q_farmer_photo/2026-04-15-12-29-58.jpg"
+            },
+            {
+              "label": "field_photo",
+              "url": "https://mavuno-files.s3-eu-west-1.amazonaws.com/survey-images/695173cd-d29e-4650-b87d-ea577f0b3181/q_field_photo/2026-04-15-12-29-58.jpg"
+            }
+          ],
+          "source_metadata": {
+            "response_id": "baa4b71a-dd24-67ac-778e-edb3693dffbc",
+            "farm_id": "ET-1058478be93761a5-1",
+            "cce_id": "e87d1c78-e7c4-21c7-4049-7b717d106c60",
+            "farmer_id": "1852264",
+            "project_id": "19410",
+            "uai_identifier": "Adet Ketema kebele 01(Yilmana Densa)",
+            "questionnaire_version": 263,
+            "sync_source": "mavuno",
+            "is_test": false
+          }
+        }
+      }
+    ]
+  }
+}

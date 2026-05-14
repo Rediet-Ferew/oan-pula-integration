@@ -1,0 +1,233 @@
+from __future__ import annotations
+
+from hmac import compare_digest
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+import uvicorn
+
+from .config import get_settings
+from .database import MavunoDatabase
+from .odoo_direct_db import OdooDirectDatabase
+from .schemas import (
+    MavunoBatchImportRequest,
+    MavunoBatchImportResponse,
+    MavunoHealthResponse,
+    MavunoImportTemplateResponse,
+    MavunoStorageInfo,
+)
+from .payload_mapper import normalize_batch_record
+from .templates import build_template_response
+
+
+settings = get_settings()
+app = FastAPI(
+    title="Mavuno Import API",
+    version="0.1.0",
+    description="Chunked Mavuno batch import API for OpenG2P ATI.",
+)
+
+
+def _database() -> MavunoDatabase:
+    return MavunoDatabase(settings)
+
+
+def _direct_database() -> OdooDirectDatabase:
+    return OdooDirectDatabase(settings)
+
+
+def _raise_api_error(exc: Exception) -> None:
+    status_code = 400 if isinstance(exc, ValueError) else 500
+    raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+
+def require_api_key(x_mavuno_api_key: Annotated[str | None, Header()] = None) -> None:
+    auth_enabled = settings.auth_required or bool(settings.api_key)
+    if not auth_enabled:
+        return
+    if not settings.api_key:
+        raise HTTPException(status_code=500, detail="MAVUNO_API_KEY is not configured.")
+    if not x_mavuno_api_key or not compare_digest(x_mavuno_api_key, settings.api_key):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key.")
+
+
+def _chunk_records(records, chunk_size):
+    for start in range(0, len(records), chunk_size):
+        yield start, records[start : start + chunk_size]
+
+
+@app.get("/mavuno/health", response_model=MavunoHealthResponse)
+def health() -> MavunoHealthResponse:
+    if not settings.database_configured:
+        return MavunoHealthResponse(
+            status="degraded",
+            database_configured=False,
+            database_reachable=False,
+            storage_table=settings.database_table,
+            default_import_xmlid=settings.mavuno_import_xmlid,
+            detail="Database credentials are not configured.",
+        )
+
+    try:
+        _database().health_check()
+        return MavunoHealthResponse(
+            status="ok",
+            database_configured=True,
+            database_reachable=True,
+            storage_table=settings.database_table,
+            default_import_xmlid=settings.mavuno_import_xmlid,
+        )
+    except Exception as exc:
+        return MavunoHealthResponse(
+            status="degraded",
+            database_configured=True,
+            database_reachable=False,
+            storage_table=settings.database_table,
+            default_import_xmlid=settings.mavuno_import_xmlid,
+            detail=str(exc),
+        )
+
+
+@app.get("/mavuno/importer", response_model=MavunoStorageInfo, dependencies=[Depends(require_api_key)])
+def importer() -> MavunoStorageInfo:
+    return MavunoStorageInfo(
+        storage_table=settings.database_table,
+        database_configured=settings.database_configured,
+        auto_create_tables=settings.database_create_tables,
+        default_import_xmlid=settings.mavuno_import_xmlid,
+    )
+
+
+@app.get("/mavuno/imports/template", response_model=MavunoImportTemplateResponse, dependencies=[Depends(require_api_key)])
+def import_template(import_xmlid: str | None = None) -> MavunoImportTemplateResponse:
+    xmlid = import_xmlid or settings.mavuno_import_xmlid
+    return MavunoImportTemplateResponse(**build_template_response(xmlid))
+
+
+@app.post("/mavuno/imports/batch", response_model=MavunoBatchImportResponse, dependencies=[Depends(require_api_key)])
+def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse:
+    xmlid = payload.import_xmlid or settings.mavuno_import_xmlid
+    try:
+        if settings.import_write_target not in {"staging", "odoo_direct"}:
+            raise ValueError("MAVUNO_IMPORT_WRITE_TARGET must be 'staging' or 'odoo_direct'.")
+
+        database = _database() if settings.import_write_target == "staging" else None
+        direct_database = _direct_database() if settings.import_write_target == "odoo_direct" else None
+        if database:
+            database.ensure_schema()
+
+        chunks = []
+        processed = 0
+        succeeded = 0
+        failed = 0
+
+        for chunk_index, (start, chunk_records) in enumerate(_chunk_records(payload.records, payload.chunk_size), start=1):
+            chunk_results = []
+            chunk_succeeded = 0
+            chunk_failed = 0
+
+            for offset, record in enumerate(chunk_records):
+                try:
+                    raw_record = record.model_dump()
+                    normalized_record = normalize_batch_record(raw_record)
+                    mapped_payload = normalized_record["payload"]
+
+                    if direct_database:
+                        imported = direct_database.import_farmer(mapped_payload)
+                        chunk_succeeded += 1
+                        chunk_results.append(
+                            {
+                                "index": start + offset,
+                                "record_id": record.record_id,
+                                "status": "success",
+                                "partner_id": imported.partner_id,
+                                "partner_name": imported.partner_name,
+                            }
+                        )
+                        continue
+
+                    stored = database.insert_record(
+                        batch_reference=payload.batch_reference,
+                        import_xmlid=xmlid,
+                        record_id=record.record_id,
+                        raw_payload=raw_record.get("payload") or {},
+                        mapped_payload=mapped_payload,
+                    )
+                    chunk_succeeded += 1
+                    chunk_results.append(
+                        {
+                            "index": start + offset,
+                            "record_id": record.record_id,
+                            "status": "success",
+                            "stored_record_id": stored.id,
+                            "partner_name": stored.full_name,
+                        }
+                    )
+                except Exception as exc:
+                    chunk_failed += 1
+                    chunk_results.append(
+                        {
+                            "index": start + offset,
+                            "record_id": record.record_id,
+                            "status": "failed",
+                            "error": str(exc),
+                        }
+                    )
+                    if payload.stop_on_error:
+                        break
+
+            chunk_result = {
+                "requested": len(chunk_records),
+                "processed": chunk_succeeded + chunk_failed,
+                "succeeded": chunk_succeeded,
+                "failed": chunk_failed,
+                "results": chunk_results,
+            }
+
+            chunks.append(
+                {
+                    "chunk_index": chunk_index,
+                    "requested": chunk_result["requested"],
+                    "processed": chunk_result["processed"],
+                    "succeeded": chunk_result["succeeded"],
+                    "failed": chunk_result["failed"],
+                    "results": chunk_result["results"],
+                }
+            )
+
+            processed += chunk_result["processed"]
+            succeeded += chunk_result["succeeded"]
+            failed += chunk_result["failed"]
+
+            if payload.stop_on_error and chunk_result["failed"]:
+                break
+
+        return MavunoBatchImportResponse(
+            batch_reference=payload.batch_reference,
+            import_xmlid=xmlid,
+            importer_id=None,
+            storage_table=settings.database_table,
+            total_records=len(payload.records),
+            chunk_size=payload.chunk_size,
+            chunk_count=len(chunks),
+            processed=processed,
+            succeeded=succeeded,
+            failed=failed,
+            chunks=chunks,
+        )
+    except Exception as exc:
+        _raise_api_error(exc)
+
+
+def run() -> None:
+    uvicorn.run(
+        "mavuno_import_api.main:app",
+        host=settings.mavuno_api_host,
+        port=settings.mavuno_api_port,
+        reload=settings.reload,
+        log_level=settings.log_level.lower(),
+    )
+
+
+if __name__ == "__main__":
+    run()

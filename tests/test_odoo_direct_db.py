@@ -1,0 +1,80 @@
+import unittest
+
+from mavuno_import_api.odoo_direct_db import (
+    _additional_info,
+    _format_uid,
+    _land_certificate_provided,
+    _land_integration_status,
+    _mavuno_farm_id,
+    _normalize_education,
+    _normalize_land_ownership,
+    _normalize_phone,
+    _split_codes,
+    _validate_farmer_payload,
+)
+
+
+class OdooDirectDatabaseMappingTests(unittest.TestCase):
+    def test_format_uid_adds_required_spacing(self):
+        self.assertEqual(_format_uid("161849593103"), "1618 4959 3103")
+        self.assertEqual(_format_uid("1618 4959 3103"), "1618 4959 3103")
+        self.assertIsNone(_format_uid("123"))
+
+    def test_normalizes_common_selection_aliases(self):
+        self.assertEqual(_normalize_education("can_read_write"), "read_write")
+        self.assertEqual(_normalize_education("intermediary (9-12)"), "intermediary")
+        self.assertEqual(_normalize_land_ownership("crop_sharing"), "crop_share")
+
+    def test_maps_land_certificate_and_narlais_match(self):
+        self.assertIs(_land_certificate_provided({"land_certificate": True}), True)
+        self.assertIs(_land_certificate_provided({"hh_member_land_certificate": {"filename": "cert.pdf"}}), True)
+        self.assertIs(_land_certificate_provided({"land_certificate": False}), False)
+        self.assertEqual(_land_integration_status({"land_narlais_match": True}), "valid")
+        self.assertEqual(_land_integration_status({"hh_member_land_narlais_match": False}), "invalid")
+
+    def test_normalizes_phone_digits(self):
+        self.assertEqual(_normalize_phone("+251 941 316 475"), "251941316475")
+
+    def test_split_codes_supports_strings_and_lists(self):
+        self.assertEqual(_split_codes("crop livestock"), ["crop", "livestock"])
+        self.assertEqual(_split_codes(["crop", "", None, "livestock"]), ["crop", "livestock"])
+
+    def test_additional_info_preserves_other_income_type(self):
+        self.assertEqual(
+            _additional_info({"other_income_type": "daily labor"}),
+            {"other_income_type": "daily labor"},
+        )
+        self.assertIsNone(_additional_info({"other_income_type": ""}))
+
+    def test_mavuno_farm_id_comes_from_source_metadata(self):
+        self.assertEqual(
+            _mavuno_farm_id({"mavuno_source_metadata": {"farm_id": "ET-a043bae1603803a8-1"}}),
+            "ET-a043bae1603803a8-1",
+        )
+        self.assertIsNone(_mavuno_farm_id({"mavuno_source_metadata": {}}))
+
+    def test_validate_farmer_payload_formats_uid_in_place(self):
+        payload = {
+            "given_name": "LINDA",
+            "family_name": "JACKSON",
+            "uid": "161849593103",
+            "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
+        }
+
+        _validate_farmer_payload(payload)
+
+        self.assertEqual(payload["uid"], "1618 4959 3103")
+
+    def test_validate_farmer_payload_requires_phone_type(self):
+        with self.assertRaises(ValueError):
+            _validate_farmer_payload(
+                {
+                    "given_name": "LINDA",
+                    "family_name": "JACKSON",
+                    "phone_ids": [{"phone_no": "251941316475"}],
+                }
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
