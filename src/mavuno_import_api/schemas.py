@@ -34,6 +34,8 @@ class MavunoStorageInfo(BaseModel):
     source: Literal["mavuno"] = "mavuno"
     storage: Literal["database"] = "database"
     storage_table: str
+    intake_enabled: bool
+    intake_table: str
     database_configured: bool
     auto_create_tables: bool
     default_import_xmlid: str

@@ -9,6 +9,7 @@ import uvicorn
 from .config import get_settings
 from .database import MavunoDatabase
 from .odoo_direct_db import OdooDirectDatabase
+from .image_payload import enrich_payload_images
 from .schemas import (
     MavunoBatchImportRequest,
     MavunoBatchImportResponse,
@@ -92,6 +93,8 @@ def health() -> MavunoHealthResponse:
 def importer() -> MavunoStorageInfo:
     return MavunoStorageInfo(
         storage_table=settings.database_table,
+        intake_enabled=settings.intake_enabled,
+        intake_table=settings.intake_table,
         database_configured=settings.database_configured,
         auto_create_tables=settings.database_create_tables,
         default_import_xmlid=settings.mavuno_import_xmlid,
@@ -113,8 +116,11 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
 
         database = _database() if settings.import_write_target == "staging" else None
         direct_database = _direct_database() if settings.import_write_target == "odoo_direct" else None
+        intake_database = _database() if settings.intake_enabled else None
         if database:
             database.ensure_schema()
+        if intake_database:
+            intake_database.ensure_intake_schema()
 
         chunks = []
         processed = 0
@@ -127,13 +133,42 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
             chunk_failed = 0
 
             for offset, record in enumerate(chunk_records):
+                raw_record = record.model_dump()
+                raw_payload = raw_record.get("payload") or {}
+                intake_id = None
                 try:
-                    raw_record = record.model_dump()
+                    if intake_database:
+                        intake = intake_database.insert_intake_record(
+                            batch_reference=payload.batch_reference,
+                            import_xmlid=xmlid,
+                            record_id=record.record_id,
+                            write_target=settings.import_write_target,
+                            raw_record=raw_record,
+                            raw_payload=raw_payload,
+                        )
+                        intake_id = intake.id
+
+                    if settings.image_fetch_enabled:
+                        raw_payload = enrich_payload_images(
+                            raw_payload,
+                            timeout_seconds=settings.image_fetch_timeout_seconds,
+                            max_bytes=settings.image_fetch_max_bytes,
+                        )
+                        raw_record["payload"] = raw_payload
                     normalized_record = normalize_batch_record(raw_record)
                     mapped_payload = normalized_record["payload"]
 
                     if direct_database:
                         imported = direct_database.import_farmer(mapped_payload)
+                        if intake_database and intake_id:
+                            intake_database.update_intake_record(
+                                intake_id,
+                                status="success",
+                                enriched_payload=raw_payload,
+                                mapped_payload=mapped_payload,
+                                partner_id=imported.partner_id,
+                                partner_name=imported.partner_name,
+                            )
                         chunk_succeeded += 1
                         chunk_results.append(
                             {
@@ -150,9 +185,18 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
                         batch_reference=payload.batch_reference,
                         import_xmlid=xmlid,
                         record_id=record.record_id,
-                        raw_payload=raw_record.get("payload") or {},
+                        raw_payload=raw_payload,
                         mapped_payload=mapped_payload,
                     )
+                    if intake_database and intake_id:
+                        intake_database.update_intake_record(
+                            intake_id,
+                            status="success",
+                            enriched_payload=raw_payload,
+                            mapped_payload=mapped_payload,
+                            stored_record_id=stored.id,
+                            partner_name=stored.full_name,
+                        )
                     chunk_succeeded += 1
                     chunk_results.append(
                         {
@@ -164,6 +208,12 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
                         }
                     )
                 except Exception as exc:
+                    if intake_database and intake_id:
+                        intake_database.update_intake_record(
+                            intake_id,
+                            status="failed",
+                            error=str(exc),
+                        )
                     chunk_failed += 1
                     chunk_results.append(
                         {

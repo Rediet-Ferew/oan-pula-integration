@@ -18,12 +18,18 @@ class StoredRecord:
     full_name: str | None
 
 
+@dataclass(frozen=True)
+class IntakeRecord:
+    id: int
+
+
 class MavunoDatabase:
     def __init__(self, settings: Settings):
         self.settings = settings
         if not settings.database_configured:
             raise RuntimeError("DATABASE_URL or DATABASE_NAME must be set.")
         self.table = _quote_identifier(settings.database_table)
+        self.intake_table = _quote_identifier(settings.intake_table)
 
     def health_check(self) -> None:
         with self._connect() as connection:
@@ -77,6 +83,138 @@ class MavunoDatabase:
                     CREATE INDEX IF NOT EXISTS {self.table.strip('"')}_odk_reference_id_idx
                     ON {self.table} (odk_reference_id)
                     """
+                )
+            connection.commit()
+
+    def ensure_intake_schema(self) -> None:
+        if not self.settings.database_create_tables:
+            return
+
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {self.intake_table} (
+                        id BIGSERIAL PRIMARY KEY,
+                        batch_reference TEXT,
+                        import_xmlid TEXT,
+                        record_id TEXT,
+                        write_target TEXT,
+                        raw_record JSONB NOT NULL,
+                        raw_payload JSONB NOT NULL,
+                        enriched_payload JSONB,
+                        mapped_payload JSONB,
+                        status TEXT NOT NULL DEFAULT 'received',
+                        error TEXT,
+                        stored_record_id BIGINT,
+                        partner_id BIGINT,
+                        partner_name TEXT,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        processed_at TIMESTAMPTZ
+                    )
+                    """
+                )
+                cursor.execute(
+                    f"""
+                    CREATE INDEX IF NOT EXISTS {self.intake_table.strip('"')}_record_id_idx
+                    ON {self.intake_table} (record_id)
+                    """
+                )
+                cursor.execute(
+                    f"""
+                    CREATE INDEX IF NOT EXISTS {self.intake_table.strip('"')}_status_idx
+                    ON {self.intake_table} (status)
+                    """
+                )
+            connection.commit()
+
+    def insert_intake_record(
+        self,
+        *,
+        batch_reference: str | None,
+        import_xmlid: str | None,
+        record_id: str | None,
+        write_target: str,
+        raw_record: dict[str, Any],
+        raw_payload: dict[str, Any],
+    ) -> IntakeRecord:
+        self.ensure_intake_schema()
+
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    INSERT INTO {self.intake_table} (
+                        batch_reference,
+                        import_xmlid,
+                        record_id,
+                        write_target,
+                        raw_record,
+                        raw_payload
+                    )
+                    VALUES (
+                        %(batch_reference)s,
+                        %(import_xmlid)s,
+                        %(record_id)s,
+                        %(write_target)s,
+                        %(raw_record)s::jsonb,
+                        %(raw_payload)s::jsonb
+                    )
+                    RETURNING id
+                    """,
+                    {
+                        "batch_reference": batch_reference,
+                        "import_xmlid": import_xmlid,
+                        "record_id": record_id,
+                        "write_target": write_target,
+                        "raw_record": json.dumps(raw_record),
+                        "raw_payload": json.dumps(raw_payload),
+                    },
+                )
+                row = cursor.fetchone()
+            connection.commit()
+
+        return IntakeRecord(id=row[0])
+
+    def update_intake_record(
+        self,
+        intake_id: int,
+        *,
+        status: str,
+        error: str | None = None,
+        enriched_payload: dict[str, Any] | None = None,
+        mapped_payload: dict[str, Any] | None = None,
+        stored_record_id: int | None = None,
+        partner_id: int | None = None,
+        partner_name: str | None = None,
+    ) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    UPDATE {self.intake_table}
+                    SET status = %(status)s,
+                        error = %(error)s,
+                        enriched_payload = COALESCE(%(enriched_payload)s::jsonb, enriched_payload),
+                        mapped_payload = COALESCE(%(mapped_payload)s::jsonb, mapped_payload),
+                        stored_record_id = COALESCE(%(stored_record_id)s, stored_record_id),
+                        partner_id = COALESCE(%(partner_id)s, partner_id),
+                        partner_name = COALESCE(%(partner_name)s, partner_name),
+                        updated_at = NOW(),
+                        processed_at = NOW()
+                    WHERE id = %(id)s
+                    """,
+                    {
+                        "id": intake_id,
+                        "status": status,
+                        "error": error,
+                        "enriched_payload": json.dumps(enriched_payload) if enriched_payload is not None else None,
+                        "mapped_payload": json.dumps(mapped_payload) if mapped_payload is not None else None,
+                        "stored_record_id": stored_record_id,
+                        "partner_id": partner_id,
+                        "partner_name": partner_name,
+                    },
                 )
             connection.commit()
 

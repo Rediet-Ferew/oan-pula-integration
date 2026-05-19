@@ -2,7 +2,10 @@ import unittest
 
 from mavuno_import_api.odoo_direct_db import (
     _additional_info,
+    _clean_base64,
     _format_uid,
+    _land_certificate_payload,
+    _land_certificate_value,
     _land_certificate_provided,
     _land_integration_status,
     _mavuno_farm_id,
@@ -27,10 +30,45 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
 
     def test_maps_land_certificate_and_narlais_match(self):
         self.assertIs(_land_certificate_provided({"land_certificate": True}), True)
+        self.assertIs(_land_certificate_provided({"land_certificate": "https://image_url.example"}), True)
+        self.assertIs(_land_certificate_provided({"land_certificate_provided": True}), True)
         self.assertIs(_land_certificate_provided({"hh_member_land_certificate": {"filename": "cert.pdf"}}), True)
         self.assertIs(_land_certificate_provided({"land_certificate": False}), False)
+        self.assertEqual(
+            _land_certificate_value({"land_certificate": "https://image_url.example"}),
+            "https://image_url.example",
+        )
+        self.assertEqual(
+            _land_certificate_value(
+                {
+                    "land_certificate": {
+                        "url": "https://image_url.example",
+                        "data_base64": "aGVsbG8=",
+                    }
+                }
+            ),
+            "aGVsbG8=",
+        )
         self.assertEqual(_land_integration_status({"land_narlais_match": True}), "valid")
         self.assertEqual(_land_integration_status({"hh_member_land_narlais_match": False}), "invalid")
+
+    def test_land_certificate_payload_uses_plain_base64_content(self):
+        payload = _land_certificate_payload(
+            {
+                "land_certificate": {
+                    "filename": "land_certificate.jpg",
+                    "content": "data:image/jpeg;base64,aGVsbG8=",
+                    "content_type": "image/jpeg",
+                }
+            }
+        )
+
+        self.assertEqual(payload["filename"], "land_certificate.jpg")
+        self.assertEqual(payload["content_type"], "image/jpeg")
+        self.assertEqual(_clean_base64(payload["content"]), "aGVsbG8=")
+
+    def test_land_certificate_payload_ignores_unfetched_url(self):
+        self.assertIsNone(_land_certificate_payload({"land_certificate": "https://image_url.example"}))
 
     def test_normalizes_phone_digits(self):
         self.assertEqual(_normalize_phone("+251 941 316 475"), "251941316475")

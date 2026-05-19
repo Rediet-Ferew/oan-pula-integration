@@ -234,7 +234,8 @@ def _map_land_information(items: list[dict[str, Any]], is_member: bool) -> list[
                     "hh_member_land_id": item.get("land_id"),
                     "hh_member_land_kebele": _first_present(item, "kebele_code", "kebele"),
                     "hh_member_other_land_kebele": item.get("other_kebele"),
-                    "hh_member_land_certificate": item.get("certificate"),
+                    "hh_member_land_certificate": item.get("land_certificate_image"),
+                    "hh_member_land_certificate_provided": item.get("certificate"),
                     "hh_member_land_narlais_match": item.get("narlais_match"),
                 }
             )
@@ -246,7 +247,8 @@ def _map_land_information(items: list[dict[str, Any]], is_member: bool) -> list[
                     "land_id": item.get("land_id"),
                     "land_kebele": _first_present(item, "kebele_code", "kebele"),
                     "other_land_kebele": item.get("other_kebele"),
-                    "land_certificate": item.get("certificate"),
+                    "land_certificate": item.get("land_certificate_image"),
+                    "land_certificate_provided": item.get("certificate"),
                     "land_narlais_match": item.get("narlais_match"),
                 }
             )

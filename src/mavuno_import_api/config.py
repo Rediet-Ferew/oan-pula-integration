@@ -27,6 +27,11 @@ class Settings:
     api_key: str
     auth_required: bool
     import_write_target: str
+    image_fetch_enabled: bool
+    image_fetch_timeout_seconds: int
+    image_fetch_max_bytes: int
+    intake_enabled: bool
+    intake_table: str
     database_url: str
     database_table: str
     database_create_tables: bool
@@ -59,6 +64,11 @@ def get_settings() -> Settings:
         api_key=os.getenv("MAVUNO_API_KEY", "").strip(),
         auth_required=_env_bool("MAVUNO_AUTH_REQUIRED", False),
         import_write_target=os.getenv("MAVUNO_IMPORT_WRITE_TARGET", "staging").strip().lower(),
+        image_fetch_enabled=_env_bool("MAVUNO_IMAGE_FETCH_ENABLED", True),
+        image_fetch_timeout_seconds=_env_int("MAVUNO_IMAGE_FETCH_TIMEOUT_SECONDS", 20),
+        image_fetch_max_bytes=_env_int("MAVUNO_IMAGE_FETCH_MAX_BYTES", 10 * 1024 * 1024),
+        intake_enabled=_env_bool("MAVUNO_INTAKE_ENABLED", True),
+        intake_table=os.getenv("MAVUNO_INTAKE_TABLE", "mavuno_import_intake"),
         database_url=database_url,
         database_table=os.getenv("MAVUNO_DATABASE_TABLE", "mavuno_import_records"),
         database_create_tables=_env_bool("MAVUNO_DATABASE_CREATE_TABLES", True),

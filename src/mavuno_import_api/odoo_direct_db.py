@@ -4,7 +4,10 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+import base64
+import hashlib
 import json
+import mimetypes
 import re
 
 from .config import Settings
@@ -252,11 +255,13 @@ class _Writer:
     def upsert_land(self, partner_id: int, items: list[dict[str, Any]]) -> None:
         for item in items:
             land_id = item.get("land_id") or item.get("hh_member_land_id")
+            land_certificate_id = self._create_storage_file(_land_certificate_payload(item), partner_id)
             values = {
                 "ownership_type": _normalize_land_ownership(item.get("land_ownership") or item.get("hh_member_land_ownership")),
                 "total_land_area": _to_decimal(item.get("total_land_area") or item.get("hh_member_total_land_area")) or Decimal("0"),
                 "land_kebele": self._resolve_lookup("g2p_kebele", item.get("land_kebele") or item.get("hh_member_land_kebele")),
                 "land_id": land_id,
+                "land_certificate": land_certificate_id,
                 "certficate_provided": _land_certificate_provided(item),
                 "integration_status": _land_integration_status(item),
             }
@@ -267,6 +272,7 @@ class _Writer:
                     SET ownership_type = %s,
                         total_land_area = %s,
                         land_kebele = %s,
+                        land_certificate = %s,
                         certficate_provided = %s,
                         integration_status = %s,
                         write_date = %s
@@ -276,6 +282,7 @@ class _Writer:
                         values["ownership_type"],
                         values["total_land_area"],
                         values["land_kebele"],
+                        values["land_certificate"],
                         values["certficate_provided"],
                         values["integration_status"],
                         datetime.utcnow(),
@@ -293,12 +300,13 @@ class _Writer:
                     total_land_area,
                     land_kebele,
                     land_id,
+                    land_certificate,
                     certficate_provided,
                     integration_status,
                     create_date,
                     write_date
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     partner_id,
@@ -306,12 +314,132 @@ class _Writer:
                     values["total_land_area"],
                     values["land_kebele"],
                     land_id,
+                    values["land_certificate"],
                     values["certficate_provided"],
                     values["integration_status"],
                     datetime.utcnow(),
                     datetime.utcnow(),
                 ),
             )
+
+    def _create_storage_file(self, certificate: dict[str, Any] | None, partner_id: int) -> int | None:
+        if not certificate:
+            return None
+
+        content = _clean_base64(certificate.get("content") or certificate.get("data_base64"))
+        filename = _clean_text(certificate.get("filename")) or "land_certificate"
+        content_type = _clean_text(certificate.get("content_type")) or _guess_content_type(filename)
+        decoded = _decode_base64(content) if content else b""
+        now = datetime.utcnow()
+
+        self.cursor.execute(
+            """
+            INSERT INTO storage_file (
+                backend_id,
+                company_id,
+                registrant_id,
+                name,
+                filename,
+                extension,
+                mimetype,
+                file_size,
+                human_file_size,
+                checksum,
+                active,
+                to_delete,
+                create_date,
+                write_date
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, true, false, %s, %s)
+            RETURNING id
+            """,
+            (
+                self._default_storage_backend_id(),
+                self._default_company_id(),
+                partner_id,
+                filename,
+                filename,
+                _file_extension(filename, content_type),
+                content_type,
+                len(decoded) if decoded else None,
+                _human_file_size(len(decoded)) if decoded else None,
+                hashlib.sha1(decoded).hexdigest() if decoded else None,
+                now,
+                now,
+            ),
+        )
+        storage_file_id = self.cursor.fetchone()[0]
+        if decoded:
+            self._attach_storage_file_data(
+                storage_file_id,
+                filename=filename,
+                content_type=content_type,
+                decoded=decoded,
+                checksum=hashlib.sha1(decoded).hexdigest(),
+            )
+        self._tag_storage_file(storage_file_id)
+        return storage_file_id
+
+    def _attach_storage_file_data(
+        self,
+        storage_file_id: int,
+        *,
+        filename: str,
+        content_type: str,
+        decoded: bytes,
+        checksum: str,
+    ) -> None:
+        self.cursor.execute(
+            """
+            INSERT INTO ir_attachment (
+                name,
+                res_model,
+                res_id,
+                res_field,
+                type,
+                db_datas,
+                file_size,
+                checksum,
+                mimetype,
+                company_id,
+                create_date,
+                write_date
+            )
+            VALUES (%s, 'storage.file', %s, 'data', 'binary', %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                filename,
+                storage_file_id,
+                decoded,
+                len(decoded),
+                checksum,
+                content_type,
+                self._default_company_id(),
+                datetime.utcnow(),
+                datetime.utcnow(),
+            ),
+        )
+
+    def _tag_storage_file(self, storage_file_id: int) -> None:
+        tag_id = self._document_tag("Land Certificate")
+        if not tag_id:
+            return
+        self.cursor.execute(
+            """
+            INSERT INTO g2p_document_tag_storage_file_rel (storage_file_id, g2p_document_tag_id)
+            SELECT %s, %s
+            WHERE NOT EXISTS (
+                SELECT 1 FROM g2p_document_tag_storage_file_rel
+                WHERE storage_file_id = %s AND g2p_document_tag_id = %s
+            )
+            """,
+            (storage_file_id, tag_id, storage_file_id, tag_id),
+        )
+
+    def _document_tag(self, name: str) -> int | None:
+        self.cursor.execute("SELECT id FROM g2p_document_tag WHERE lower(name) = lower(%s) LIMIT 1", (name,))
+        row = self.cursor.fetchone()
+        return row[0] if row else None
 
     def upsert_crops(self, partner_id: int, items: list[dict[str, Any]]) -> None:
         for item in items:
@@ -438,6 +566,13 @@ class _Writer:
             raise ValueError("No res_company row exists; cannot create res_partner directly.")
         return row[0]
 
+    def _default_storage_backend_id(self) -> int:
+        self.cursor.execute("SELECT id FROM storage_backend ORDER BY id LIMIT 1")
+        row = self.cursor.fetchone()
+        if not row:
+            raise ValueError("No storage_backend row exists; cannot create storage_file directly.")
+        return row[0]
+
     def _get_or_create_enumerator(self, payload: dict[str, Any]) -> int | None:
         name = _clean_text(payload.get("data_enumerator_name"))
         user_id = _clean_text(payload.get("data_enumerator_odk_id"))
@@ -513,12 +648,51 @@ def _normalize_land_ownership(value: Any) -> str:
 
 
 def _land_certificate_provided(item: dict[str, Any]) -> bool | None:
-    certificate = item.get("land_certificate")
+    certificate = item.get("land_certificate_provided")
+    if certificate is None:
+        certificate = item.get("hh_member_land_certificate_provided")
+    if certificate is None:
+        certificate = item.get("land_certificate")
     if certificate is None:
         certificate = item.get("hh_member_land_certificate")
     if isinstance(certificate, dict):
         return True
+    if isinstance(certificate, str) and certificate.strip():
+        return True
     return _to_bool(certificate)
+
+
+def _land_certificate_value(item: dict[str, Any]) -> str | None:
+    certificate = item.get("land_certificate")
+    if certificate is None:
+        certificate = item.get("hh_member_land_certificate")
+    if isinstance(certificate, dict):
+        return certificate.get("data_base64") or certificate.get("url") or certificate.get("filename")
+    return _clean_text(certificate)
+
+
+def _land_certificate_payload(item: dict[str, Any]) -> dict[str, Any] | None:
+    certificate = item.get("land_certificate")
+    if certificate is None:
+        certificate = item.get("hh_member_land_certificate")
+    if not certificate:
+        return None
+    if isinstance(certificate, dict):
+        content = certificate.get("content") or certificate.get("data_base64")
+        if not content:
+            return None
+        return {
+            "filename": certificate.get("filename") or "land_certificate",
+            "content_type": certificate.get("content_type"),
+            "content": content,
+        }
+    text = _clean_text(certificate)
+    if not text or text.startswith("http://") or text.startswith("https://"):
+        return None
+    return {
+        "filename": "land_certificate",
+        "content": text,
+    }
 
 
 def _land_integration_status(item: dict[str, Any]) -> str | None:
@@ -538,6 +712,40 @@ def _format_uid(value: Any) -> str | None:
     if len(digits) != 12:
         return None
     return f"{digits[0:4]} {digits[4:8]} {digits[8:12]}"
+
+
+def _clean_base64(value: Any) -> str | None:
+    text = _clean_text(value)
+    if not text:
+        return None
+    if text.startswith("data:") and "," in text:
+        text = text.split(",", 1)[1]
+    return text
+
+
+def _decode_base64(value: str | None) -> bytes:
+    if not value:
+        return b""
+    return base64.b64decode(value, validate=True)
+
+
+def _guess_content_type(filename: str) -> str:
+    return mimetypes.guess_type(filename)[0] or "application/octet-stream"
+
+
+def _file_extension(filename: str, content_type: str) -> str | None:
+    if "." in filename:
+        return filename.rsplit(".", 1)[-1].lower()
+    extension = mimetypes.guess_extension(content_type)
+    return extension.lstrip(".") if extension else None
+
+
+def _human_file_size(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KB"
+    return f"{size / (1024 * 1024):.1f} MB"
 
 
 def _normalize_phone(value: Any) -> str | None:
