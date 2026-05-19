@@ -203,3 +203,62 @@ You can also run it as a module:
 ```bash
 uv run python -m mavuno_import_api
 ```
+
+## Run With Docker
+
+The Docker setup runs the API plus PostgreSQL. It defaults to `staging` mode,
+which stores raw/mapped payloads in the Docker PostgreSQL database. A plain
+PostgreSQL container does not include the Odoo schema, so `odoo_direct` still
+requires connecting to a real Odoo database.
+
+Build and start:
+
+```powershell
+docker compose up --build
+```
+
+Open:
+
+```text
+http://127.0.0.1:8010/docs
+```
+
+Health check:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8010/mavuno/health
+```
+
+PostgreSQL is exposed on the host at port `5434`:
+
+```text
+Host: 127.0.0.1
+Port: 5434
+Database: mavuno_import
+User: mavuno
+Password: mavuno
+```
+
+Inspect stored records:
+
+```powershell
+docker compose exec db psql -U mavuno -d mavuno_import -c "select id, record_id, given_name, family_name, full_name, created_at from mavuno_import_records order by id desc limit 10;"
+```
+
+Inspect intake/audit records:
+
+```powershell
+docker compose exec db psql -U mavuno -d mavuno_import -c "select id, record_id, status, error, created_at, processed_at from mavuno_import_intake order by id desc limit 10;"
+```
+
+Stop containers:
+
+```powershell
+docker compose down
+```
+
+Remove the database volume too:
+
+```powershell
+docker compose down -v
+```

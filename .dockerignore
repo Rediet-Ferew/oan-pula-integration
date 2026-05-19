@@ -1,0 +1,12 @@
+.git
+.env
+.venv
+venv
+__pycache__
+*.pyc
+*.egg-info
+.pytest_cache
+
+sample_*base64*.json
+sample_real_images_base64_payload.json
+uv.lock
