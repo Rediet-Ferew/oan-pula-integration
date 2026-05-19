@@ -1,6 +1,7 @@
 import unittest
 
 from mavuno_import_api.odoo_direct_db import (
+    IMPORT_SOURCE_CODE,
     _additional_info,
     _clean_base64,
     _format_uid,
@@ -18,6 +19,9 @@ from mavuno_import_api.odoo_direct_db import (
 
 
 class OdooDirectDatabaseMappingTests(unittest.TestCase):
+    def test_static_import_source_code_is_pulla(self):
+        self.assertEqual(IMPORT_SOURCE_CODE, "pulla")
+
     def test_format_uid_adds_required_spacing(self):
         self.assertEqual(_format_uid("161849593103"), "1618 4959 3103")
         self.assertEqual(_format_uid("1618 4959 3103"), "1618 4959 3103")

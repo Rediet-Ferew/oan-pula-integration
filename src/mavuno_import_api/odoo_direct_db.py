@@ -16,6 +16,7 @@ from .config import Settings
 _UID_RE = re.compile(r"^\d{4} \d{4} \d{4}$")
 _RID_RE = re.compile(r"^\d{29}$")
 _DIGITS_RE = re.compile(r"\D+")
+IMPORT_SOURCE_CODE = "pulla"
 
 
 @dataclass(frozen=True)
@@ -178,6 +179,7 @@ class _Writer:
             "woreda": self._resolve_lookup("g2p_woreda", payload.get("woreda")),
             "kebele": self._resolve_lookup("g2p_kebele", payload.get("kebele")),
             "\"primary_Language\"": self._resolve_lookup("g2p_lang", payload.get("primary_Language")),
+            "rec_import_source": self._resolve_import_source(IMPORT_SOURCE_CODE),
             "primary_cooperatives": self._resolve_lookup("g2p_primary_cooperative", payload.get("primary_cooperatives")),
             "cooperative_unions": self._resolve_lookup("g2p_cooperative_union", payload.get("cooperative_unions")),
             "primary_commodity": self._resolve_lookup("g2p_primary_commodity", payload.get("primary_commodity")),
@@ -546,6 +548,19 @@ class _Writer:
         if required:
             raise ValueError(f"Could not resolve {table} lookup value: {value}")
         return None
+
+    def _resolve_import_source(self, code: str) -> int | None:
+        self.cursor.execute(
+            """
+            SELECT id FROM g2p_import_source
+            WHERE lower(code) = lower(%s)
+            ORDER BY id
+            LIMIT 1
+            """,
+            (code,),
+        )
+        row = self.cursor.fetchone()
+        return row[0] if row else None
 
     def _id_type(self, name: str) -> int:
         self.cursor.execute("SELECT id FROM g2p_id_type WHERE name = %s LIMIT 1", (name,))
