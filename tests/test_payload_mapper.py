@@ -51,6 +51,11 @@ class PayloadMapperTests(unittest.TestCase):
         self.assertEqual(payload["data_enumerator_odk_id"], "47378190-96da-1dac-72ff-5d2a386ecbe0")
         self.assertEqual(payload["mavuno_source_metadata"]["farm_id"], "ET-a043bae1603803a8-1")
         self.assertEqual(payload["survey_images"][0]["label"], "farmer_photo")
+        self.assertEqual(
+            payload["land_information_ids"][0]["land_certificate"],
+            "https://image_url.example",
+        )
+        self.assertIs(payload["land_information_ids"][0]["land_certificate_provided"], True)
 
     def test_fan_national_id_type_is_mapped(self):
         payload = normalize_payload(

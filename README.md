@@ -28,8 +28,13 @@ Set these before running the API:
 - Or set `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER`, and `DATABASE_PASSWORD`
 - `MAVUNO_DATABASE_TABLE`: staging table name, default `mavuno_import_records`
 - `MAVUNO_DATABASE_CREATE_TABLES`: auto-create the staging table, default `true`
+- `MAVUNO_INTAKE_ENABLED`: save raw incoming records before processing, default `true`
+- `MAVUNO_INTAKE_TABLE`: intake/audit table name, default `mavuno_import_intake`
 - `MAVUNO_IMPORT_WRITE_TARGET`: `staging` by default, or `odoo_direct` to write
   directly to Odoo PostgreSQL tables
+- `MAVUNO_IMAGE_FETCH_ENABLED`: convert image URLs to base64 before mapping, default `true`
+- `MAVUNO_IMAGE_FETCH_TIMEOUT_SECONDS`: image download timeout, default `20`
+- `MAVUNO_IMAGE_FETCH_MAX_BYTES`: maximum image size in bytes, default `10485760`
 - `MAVUNO_IMPORT_XMLID`: importer XMLID, default `g2p_odk_importer_ati.fp_odk_import`
 - `MAVUNO_API_KEY`: optional API key. When set, protected endpoints require
   `X-Mavuno-Api-Key`.

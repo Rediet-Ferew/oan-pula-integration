@@ -106,7 +106,8 @@
                   "total_land_area": null,
                   "kebele": "Sore",
                   "certificate": true,
-                  "narlais_match": false
+                  "narlais_match": false,
+                  "land_certificate_image": "https://image_url.example"
                 }
               ],
               "crop_information": [],
