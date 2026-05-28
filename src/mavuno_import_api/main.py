@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from hmac import compare_digest
 from typing import Annotated
+import logging
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 import uvicorn
@@ -22,6 +23,7 @@ from .templates import build_template_response
 
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 app = FastAPI(
     title="Mavuno Import API",
     version="0.1.0",
@@ -252,7 +254,7 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
             if payload.stop_on_error and chunk_result["failed"]:
                 break
 
-        return MavunoBatchImportResponse(
+        response = MavunoBatchImportResponse(
             batch_reference=payload.batch_reference,
             import_xmlid=xmlid,
             importer_id=None,
@@ -265,6 +267,8 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
             failed=failed,
             chunks=chunks,
         )
+        logger.info("Mavuno batch import response: %s", response.model_dump_json())
+        return response
     except Exception as exc:
         _raise_api_error(exc)
 

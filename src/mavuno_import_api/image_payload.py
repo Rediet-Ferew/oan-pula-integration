@@ -3,14 +3,18 @@ from __future__ import annotations
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 from urllib.parse import unquote, urlparse
 from urllib.request import Request, urlopen
 import base64
+import logging
 import mimetypes
 import re
 
 
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_LOG_HTTP_ERROR_BODY_BYTES = 4096
+logger = logging.getLogger(__name__)
 
 
 def enrich_payload_images(
@@ -70,11 +74,15 @@ def _image_reference_to_base64(reference: str, *, timeout_seconds: int, max_byte
         raise ValueError(f"Unsupported image URL scheme: {parsed.scheme or 'missing'}")
 
     request = Request(reference, headers={"User-Agent": "mavuno-import-api/0.1"})
-    with urlopen(request, timeout=timeout_seconds) as response:
-        body = response.read(max_bytes + 1)
-        if len(body) > max_bytes:
-            raise ValueError(f"Image exceeds maximum size of {max_bytes} bytes: {reference}")
-        content_type = response.headers.get_content_type() or _guess_content_type(parsed.path)
+    try:
+        with urlopen(request, timeout=timeout_seconds) as response:
+            body = response.read(max_bytes + 1)
+            if len(body) > max_bytes:
+                raise ValueError(f"Image exceeds maximum size of {max_bytes} bytes: {reference}")
+            content_type = response.headers.get_content_type() or _guess_content_type(parsed.path)
+    except HTTPError as exc:
+        _log_http_error(reference, exc)
+        raise
 
     return {
         "url": reference,
@@ -82,6 +90,23 @@ def _image_reference_to_base64(reference: str, *, timeout_seconds: int, max_byte
         "content_type": content_type,
         "data_base64": base64.b64encode(body).decode("ascii"),
     }
+
+
+def _log_http_error(reference: str, exc: HTTPError) -> None:
+    body = exc.read(_LOG_HTTP_ERROR_BODY_BYTES + 1)
+    truncated = len(body) > _LOG_HTTP_ERROR_BODY_BYTES
+    body = body[:_LOG_HTTP_ERROR_BODY_BYTES]
+    text = body.decode("utf-8", errors="replace")
+    if truncated:
+        text = f"{text}\n...<truncated after {_LOG_HTTP_ERROR_BODY_BYTES} bytes>"
+    logger.error(
+        "Image fetch failed. url=%s status=%s reason=%s response_headers=%s response_body=%s",
+        reference,
+        exc.code,
+        exc.reason,
+        dict(exc.headers.items()),
+        text,
+    )
 
 
 def _file_reference_to_base64(reference: str, *, max_bytes: int) -> dict[str, str]:
