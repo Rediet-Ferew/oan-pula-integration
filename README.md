@@ -81,6 +81,10 @@ Use that endpoint, or the checked-in [json_template.json](json_template.json), a
 
 ## Batch request structure
 
+The API expects the batch object directly. Legacy/template responses shaped as
+`{"source": "mavuno", "batch_request_template": {...}}` are also accepted for
+backward compatibility, but new clients should send the inner batch object only.
+
 ```json
 {
   "batch_reference": "mavuno-batch-2026-03-19-001",

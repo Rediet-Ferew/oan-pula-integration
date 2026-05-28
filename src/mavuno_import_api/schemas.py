@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .templates import BATCH_TEMPLATE, RECORD_PAYLOAD_TEMPLATE
 
@@ -55,9 +55,16 @@ class MavunoBatchRecord(BaseModel):
 class MavunoBatchImportRequest(BaseModel):
     batch_reference: str | None = None
     import_xmlid: str | None = None
-    chunk_size: int = Field(default=50, ge=1, le=200)
+    chunk_size: int = Field(default=10, ge=1, le=10)
     stop_on_error: bool = False
-    records: list[MavunoBatchRecord] = Field(..., min_length=1, max_length=5000)
+    records: list[MavunoBatchRecord] = Field(..., min_length=1, max_length=10)
+
+    @model_validator(mode="before")
+    @classmethod
+    def unwrap_legacy_template_response(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "records" not in data and isinstance(data.get("batch_request_template"), dict):
+            return data["batch_request_template"]
+        return data
 
     model_config = {"json_schema_extra": {"example": BATCH_TEMPLATE}}
 

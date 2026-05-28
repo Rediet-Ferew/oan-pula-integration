@@ -290,7 +290,7 @@ RECORD_PAYLOAD_TEMPLATE = {
 BATCH_TEMPLATE = {
     "batch_reference": "mavuno-batch-2026-03-19-001",
     "import_xmlid": "g2p_odk_importer_ati.fp_odk_import",
-    "chunk_size": 50,
+    "chunk_size": 10,
     "stop_on_error": False,
     "records": [
         {
