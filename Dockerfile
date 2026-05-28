@@ -13,4 +13,4 @@ RUN pip install --no-cache-dir --upgrade pip \
 
 EXPOSE 8010
 
-CMD ["uvicorn", "mavuno_import_api.main:app", "--app-dir", "src", "--host", "0.0.0.0", "--port", "8010"]
+CMD ["mavuno-import-api"]
