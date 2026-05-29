@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from hmac import compare_digest
 from typing import Annotated
 import logging
+from time import perf_counter
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from starlette.responses import JSONResponse
 import uvicorn
 
 from .config import get_settings
@@ -23,12 +28,87 @@ from .templates import build_template_response
 
 
 settings = get_settings()
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("uvicorn.error")
 app = FastAPI(
     title="Mavuno Import API",
     version="0.1.0",
     description="Chunked Mavuno batch import API for OpenG2P ATI.",
 )
+
+
+def _decode_response_body(body: bytes) -> str:
+    if not body:
+        return ""
+    return body.decode("utf-8", errors="replace")
+
+
+def _log_timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@app.middleware("http")
+async def log_api_responses(request: Request, call_next) -> Response:
+    started_at = perf_counter()
+    response = await call_next(request)
+    body = b""
+    async for chunk in response.body_iterator:
+        body += chunk
+
+    duration_ms = (perf_counter() - started_at) * 1000
+    log_method = logger.error if response.status_code >= 400 else logger.info
+    log_method(
+        "Mavuno API response: timestamp=%s method=%s path=%s status_code=%s duration_ms=%.2f body=%s",
+        _log_timestamp(),
+        request.method,
+        request.url.path,
+        response.status_code,
+        duration_ms,
+        _decode_response_body(body),
+    )
+
+    return Response(
+        content=body,
+        status_code=response.status_code,
+        headers=dict(response.headers),
+        media_type=response.media_type,
+        background=response.background,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def log_validation_error(request: Request, exc: RequestValidationError) -> Response:
+    logger.error(
+        "Mavuno API validation error: timestamp=%s method=%s path=%s errors=%s",
+        _log_timestamp(),
+        request.method,
+        request.url.path,
+        exc.errors(),
+    )
+    return await request_validation_exception_handler(request, exc)
+
+
+@app.exception_handler(HTTPException)
+async def log_http_error(request: Request, exc: HTTPException) -> Response:
+    logger.error(
+        "Mavuno API HTTP error: timestamp=%s method=%s path=%s status_code=%s detail=%s",
+        _log_timestamp(),
+        request.method,
+        request.url.path,
+        exc.status_code,
+        exc.detail,
+    )
+    return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(Exception)
+async def log_unhandled_error(request: Request, exc: Exception) -> Response:
+    logger.exception(
+        "Mavuno API unhandled error: timestamp=%s method=%s path=%s",
+        _log_timestamp(),
+        request.method,
+        request.url.path,
+    )
+    return JSONResponse(status_code=500, content={"detail": str(exc)})
 
 
 def _database() -> MavunoDatabase:
@@ -267,7 +347,11 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
             failed=failed,
             chunks=chunks,
         )
-        logger.info("Mavuno batch import response: %s", response.model_dump_json())
+        logger.info(
+            "Mavuno batch import response: timestamp=%s body=%s",
+            _log_timestamp(),
+            response.model_dump_json(),
+        )
         return response
     except Exception as exc:
         _raise_api_error(exc)
