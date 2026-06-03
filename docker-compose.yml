@@ -35,3 +35,8 @@ services:
 
 volumes:
   mavuno_postgres_data:
+
+networks:
+  odoo_network:
+    external: true
+    name: user_default
