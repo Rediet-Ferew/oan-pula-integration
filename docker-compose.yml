@@ -1,31 +1,16 @@
 services:
   api:
     build: .
-    container_name: mavuno-import-api
-    environment:
-      DATABASE_URL: postgresql://mavuno:mavuno@db:5432/mavuno_import
-      MAVUNO_DATABASE_TABLE: mavuno_import_records
-      MAVUNO_DATABASE_CREATE_TABLES: "true"
-      MAVUNO_INTAKE_ENABLED: "true"
-      MAVUNO_INTAKE_TABLE: mavuno_import_intake
-      MAVUNO_IMPORT_WRITE_TARGET: staging
-      MAVUNO_IMPORT_XMLID: g2p_odk_importer_ati.fp_odk_import
-      MAVUNO_IMAGE_FETCH_ENABLED: "true"
-      MAVUNO_IMAGE_FETCH_TIMEOUT_SECONDS: "20"
-      MAVUNO_IMAGE_FETCH_MAX_BYTES: "10485760"
-      MAVUNO_API_KEY: ""
-      MAVUNO_AUTH_REQUIRED: "false"
-      MAVUNO_API_HOST: 0.0.0.0
-      MAVUNO_API_PORT: "8010"
-      MAVUNO_API_LOG_LEVEL: INFO
-      MAVUNO_API_RELOAD: "false"
+    container_name: ${MAVUNO_API_CONTAINER_NAME:-mavuno-import-api}
+    env_file:
+      - .env
     ports:
-      - "8010:8010"
+      - "${MAVUNO_API_PORT:-8010}:${MAVUNO_API_PORT:-8010}"
     depends_on:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/mavuno/health').read()"]
+      test: ["CMD-SHELL", "python -c \"import os, urllib.request; port = os.getenv('MAVUNO_API_PORT', '8010'); urllib.request.urlopen(f'http://127.0.0.1:{port}/mavuno/health').read()\""]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -33,17 +18,17 @@ services:
 
   db:
     image: postgres:16-alpine
-    container_name: mavuno-import-db
+    container_name: ${MAVUNO_DB_CONTAINER_NAME:-mavuno-import-db}
     environment:
-      POSTGRES_DB: mavuno_import
-      POSTGRES_USER: mavuno
-      POSTGRES_PASSWORD: mavuno
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
-      - "5434:5432"
+      - "${POSTGRES_HOST_PORT:-5434}:5432"
     volumes:
       - mavuno_postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U mavuno -d mavuno_import"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 10s
       timeout: 5s
       retries: 5
