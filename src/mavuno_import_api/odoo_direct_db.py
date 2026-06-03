@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 import base64
@@ -16,7 +16,7 @@ from .config import Settings
 _UID_RE = re.compile(r"^\d{4} \d{4} \d{4}$")
 _RID_RE = re.compile(r"^\d{29}$")
 _DIGITS_RE = re.compile(r"\D+")
-IMPORT_SOURCE_CODE = "pulla"
+IMPORT_SOURCE_CODE = "pula"
 
 
 @dataclass(frozen=True)
@@ -123,6 +123,7 @@ class _Writer:
     def update_partner(self, partner_id: int, payload: dict[str, Any]) -> None:
         values = self._partner_values(payload)
         values.pop("create_date", None)
+        values.pop("state", None)
         values["write_date"] = datetime.utcnow()
         assignments = [f"{column} = %s" for column in values]
         self.cursor.execute(
@@ -134,7 +135,8 @@ class _Writer:
         coordinates = (payload.get("farmer_location") or {}).get("coordinates") or []
         longitude = coordinates[0] if len(coordinates) >= 2 else None
         latitude = coordinates[1] if len(coordinates) >= 2 else None
-        birthdate = _parse_date(payload.get("birthdate")) or _birthdate_from_age(payload.get("age"))
+        birthdate_ec = _clean_text(payload.get("birthdate_ec") or payload.get("birthdate"))
+        birthdate = _ethiopian_to_gregorian(birthdate_ec) or _birthdate_from_age(payload.get("age"))
         name = _clean_text(payload.get("name")) or _compose_name(payload)
         now = datetime.utcnow()
 
@@ -153,6 +155,7 @@ class _Writer:
             "gf_name_other": _clean_text(payload.get("gf_name_other")),
             "gender": _selection(payload.get("gender")),
             "birthdate": birthdate,
+            "birthdate_ec": birthdate_ec,
             "age_int": _to_int(payload.get("age")),
             "email": _clean_text(payload.get("email")),
             "phone": _primary_phone(payload),
@@ -161,6 +164,8 @@ class _Writer:
             "is_group": False,
             "is_company": False,
             "active": True,
+            "state": "draft",
+            "registration_date": date.today(),
             "is_farmer": _selection(payload.get("is_farmer")) or "yes",
             "hh_is_household_head": _selection(payload.get("hh_is_household_head")),
             "has_national_id": _selection(payload.get("has_national_id")),
@@ -825,6 +830,26 @@ def _parse_date(value: Any) -> date | None:
             return date.fromisoformat(text[:10])
         except ValueError:
             return None
+
+
+def _ethiopian_to_gregorian(value: Any) -> date | None:
+    text = _clean_text(value)
+    if not text:
+        return None
+    match = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})", text)
+    if not match:
+        return None
+    year, month, day = (int(part) for part in match.groups())
+    if month < 1 or month > 13:
+        return None
+    max_day = 6 if month == 13 and year % 4 == 3 else 5 if month == 13 else 30
+    if day < 1 or day > max_day:
+        return None
+    try:
+        new_year = date(year + 7, 9, 12 if year % 4 == 0 else 11)
+    except ValueError:
+        return None
+    return new_year + timedelta(days=(month - 1) * 30 + day - 1)
 
 
 def _birthdate_from_age(age: Any) -> date | None:
