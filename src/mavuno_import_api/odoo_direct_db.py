@@ -396,6 +396,7 @@ class _Writer:
         decoded: bytes,
         checksum: str,
     ) -> None:
+        attachment_data = base64.b64encode(decoded)
         self.cursor.execute(
             """
             INSERT INTO ir_attachment (
@@ -417,7 +418,7 @@ class _Writer:
             (
                 filename,
                 storage_file_id,
-                decoded,
+                attachment_data,
                 len(decoded),
                 checksum,
                 content_type,
