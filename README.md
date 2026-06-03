@@ -20,9 +20,11 @@ Each row stores:
 - extracted searchable columns such as `given_name`, `family_name`,
   `gf_name_eng`, `phone`, `region`, `uid`, and `odk_reference_id`
 
-## Environment variables
+## Configuration
 
-Set these before running the API:
+The API reads configuration from process environment variables. In Docker, keep
+the runtime values in `docker-compose.yml` under the `api.environment` section.
+No `.env` file is required for the Docker workflow.
 
 - `DATABASE_URL`: PostgreSQL connection URL, for example `postgresql://user:pass@127.0.0.1:5432/bun`
 - Or set `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER`, and `DATABASE_PASSWORD`
@@ -43,7 +45,8 @@ Set these before running the API:
 - `MAVUNO_API_HOST`: FastAPI bind host, default `0.0.0.0`
 - `MAVUNO_API_PORT`: FastAPI bind port, default `8010`
 
-You can keep these in a local `.env` file by copying `.env.example` to `.env`.
+For non-Docker local development, set the same variables in your shell before
+starting the API.
 
 ## Endpoints
 
@@ -88,7 +91,7 @@ backward compatibility, but new clients should send the inner batch object only.
 ```json
 {
   "batch_reference": "mavuno-batch-2026-03-19-001",
-  "chunk_size": 50,
+  "chunk_size": 10,
   "stop_on_error": false,
   "import_xmlid": "g2p_odk_importer_ati.fp_odk_import",
   "records": [
@@ -157,7 +160,8 @@ backward compatibility, but new clients should send the inner batch object only.
 - Only send `additional_farmers` when the main `farmer` is the household head.
 - The API converts this cleaner structure into the ATI importer's internal layout before storing it.
 - The OpenAPI example, `/mavuno/imports/template`, and `json_template.json` expose the full nested structure.
-- `chunk_size` controls how many records the API processes per response chunk.
+- `records` accepts a maximum of 10 records per batch request.
+- `chunk_size` controls how many records the API processes per response chunk, up to 10.
 - Failures are isolated per record. If `stop_on_error` is `false`, the API keeps
   processing the remaining records and reports partial failures.
 - For land certificates sent by Mavuno, you can provide inline objects like:
@@ -193,13 +197,13 @@ uv run mavuno-import-api
 For local development with autoreload:
 
 ```bash
-uv run uvicorn mavuno_import_api.main:app --host 0.0.0.0 --port 8010 --reload --env-file .env
+uv run uvicorn mavuno_import_api.main:app --host 0.0.0.0 --port 8010 --reload
 ```
 
 If you are using the Windows virtualenv directly instead of `uv`, run:
 
 ```powershell
-.\venv\Scripts\uvicorn.exe mavuno_import_api.main:app --app-dir src --host 0.0.0.0 --port 8010 --reload --env-file .env
+.\venv\Scripts\uvicorn.exe mavuno_import_api.main:app --app-dir src --host 0.0.0.0 --port 8010 --reload
 ```
 
 You can also run it as a module:
@@ -214,6 +218,10 @@ The Docker setup runs the API plus PostgreSQL. It defaults to `staging` mode,
 which stores raw/mapped payloads in the Docker PostgreSQL database. A plain
 PostgreSQL container does not include the Odoo schema, so `odoo_direct` still
 requires connecting to a real Odoo database.
+
+The container uses the environment values from `docker-compose.yml`, including
+`DATABASE_URL`, `MAVUNO_IMPORT_WRITE_TARGET`, image conversion settings, and API
+host/port.
 
 Build and start:
 

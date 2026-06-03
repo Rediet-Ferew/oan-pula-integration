@@ -105,7 +105,7 @@ def _map_farmer(farmer: dict[str, Any], is_member: bool) -> dict[str, Any]:
         "family_name_other": other.get("family"),
         "gf_name_other": other.get("grandfather"),
         "gender": demographics.get("gender"),
-        "birthdate": demographics.get("birthdate"),
+        "birthdate_ec": demographics.get("birthdate"),
         "age": demographics.get("age"),
         "has_personal_phone": to_yes_no(contact.get("has_personal_phone")),
         "phone_ids": _map_phones(contact.get("phones") or []),
@@ -303,7 +303,7 @@ def _map_other_household_member(member: dict[str, Any]) -> dict[str, Any]:
         "name_other": names.get("other_full_name"),
         "gender": member.get("gender"),
         "household_relationship": member.get("relationship_to_head"),
-        "birthdate": member.get("birthdate"),
+        "birthdate_ec": member.get("birthdate"),
         "hh_is_household_head": to_yes_no(False),
         "is_farmer": to_yes_no(member.get("is_farmer", False)),
     }

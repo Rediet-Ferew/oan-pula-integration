@@ -71,6 +71,19 @@ class PayloadMapperTests(unittest.TestCase):
         self.assertIsNone(payload["uid"])
         self.assertIsNone(payload["rid"])
 
+    def test_structured_birthdate_maps_to_ethiopian_birthdate_field(self):
+        payload = normalize_payload(
+            {
+                "farmer": {
+                    "names": {"english": {"given": "HANA", "family": "MILLION"}},
+                    "demographics": {"birthdate": "1987-10-11"},
+                }
+            }
+        )
+
+        self.assertEqual(payload["birthdate_ec"], "1987-10-11")
+        self.assertNotIn("birthdate", payload)
+
 
 if __name__ == "__main__":
     unittest.main()
