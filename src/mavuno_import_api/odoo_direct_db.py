@@ -132,8 +132,8 @@ class _Writer:
 
     def find_existing_partner(self, payload: dict[str, Any]) -> int | None:
         candidates = [
-            ("Farmer ODK ACK ID", payload.get("odk_reference_id")),
             ("Mavuno Farmer ID", _mavuno_farm_id(payload)),
+            ("Farmer ODK ACK ID", payload.get("odk_reference_id")),
             ("UID", payload.get("uid")),
             ("RID", payload.get("rid")),
             ("FAN", payload.get("fan")),
@@ -180,6 +180,7 @@ class _Writer:
         values = self._partner_values(payload)
         values.pop("create_date", None)
         values.pop("state", None)
+        values = {column: value for column, value in values.items() if _has_value(value)}
         values["write_date"] = datetime.utcnow()
         assignments = [f"{column} = %s" for column in values]
         self.cursor.execute(
@@ -319,42 +320,54 @@ class _Writer:
         for item in items:
             land_id = item.get("land_id") or item.get("hh_member_land_id")
             land_certificate_id = self._create_storage_file(_land_certificate_payload(item), partner_id)
+            incoming_ownership = item.get("land_ownership") or item.get("hh_member_land_ownership")
+            incoming_total_area = item.get("total_land_area") or item.get("hh_member_total_land_area")
+            incoming_kebele = item.get("land_kebele") or item.get("hh_member_land_kebele")
             values = {
-                "ownership_type": _normalize_land_ownership(item.get("land_ownership") or item.get("hh_member_land_ownership")),
-                "total_land_area": _to_decimal(item.get("total_land_area") or item.get("hh_member_total_land_area")) or Decimal("0"),
-                "land_kebele": self._resolve_lookup("g2p_kebele", item.get("land_kebele") or item.get("hh_member_land_kebele")),
+                "ownership_type": _normalize_land_ownership(incoming_ownership) if _has_value(incoming_ownership) else None,
+                "total_land_area": _to_decimal(incoming_total_area),
+                "land_kebele": self._resolve_lookup("g2p_kebele", incoming_kebele) if _has_value(incoming_kebele) else None,
                 "land_id": land_id,
                 "land_certificate": land_certificate_id,
                 "certficate_provided": _land_certificate_provided(item),
                 "integration_status": _land_integration_status(item),
             }
             if land_id:
-                self.cursor.execute(
-                    """
-                    UPDATE g2p_land_information
-                    SET ownership_type = %s,
-                        total_land_area = %s,
-                        land_kebele = %s,
-                        land_certificate = %s,
-                        certficate_provided = %s,
-                        integration_status = %s,
-                        write_date = %s
-                    WHERE partner_id = %s AND land_id = %s
-                    """,
-                    (
-                        values["ownership_type"],
-                        values["total_land_area"],
-                        values["land_kebele"],
-                        values["land_certificate"],
-                        values["certficate_provided"],
-                        values["integration_status"],
-                        datetime.utcnow(),
-                        partner_id,
-                        land_id,
-                    ),
-                )
+                update_values = {
+                    column: value
+                    for column, value in values.items()
+                    if column != "land_id" and _has_value(value)
+                }
+                if update_values:
+                    update_values["write_date"] = datetime.utcnow()
+                    assignments = [f"{column} = %s" for column in update_values]
+                    self.cursor.execute(
+                        f"""
+                        UPDATE g2p_land_information
+                        SET {", ".join(assignments)}
+                        WHERE partner_id = %s AND land_id = %s
+                        """,
+                        [update_values[column] for column in update_values] + [partner_id, land_id],
+                    )
+                else:
+                    self.cursor.execute(
+                        """
+                        UPDATE g2p_land_information
+                        SET write_date = write_date
+                        WHERE partner_id = %s AND land_id = %s
+                        """,
+                        (partner_id, land_id),
+                    )
                 if self.cursor.rowcount:
                     continue
+            insert_values = {
+                "ownership_type": values["ownership_type"] or "owner",
+                "total_land_area": values["total_land_area"] or Decimal("0"),
+                "land_kebele": values["land_kebele"],
+                "land_certificate": values["land_certificate"],
+                "certficate_provided": values["certficate_provided"],
+                "integration_status": values["integration_status"],
+            }
             self.cursor.execute(
                 """
                 INSERT INTO g2p_land_information (
@@ -373,13 +386,13 @@ class _Writer:
                 """,
                 (
                     partner_id,
-                    values["ownership_type"],
-                    values["total_land_area"],
-                    values["land_kebele"],
+                    insert_values["ownership_type"],
+                    insert_values["total_land_area"],
+                    insert_values["land_kebele"],
                     land_id,
-                    values["land_certificate"],
-                    values["certficate_provided"],
-                    values["integration_status"],
+                    insert_values["land_certificate"],
+                    insert_values["certficate_provided"],
+                    insert_values["integration_status"],
                     datetime.utcnow(),
                     datetime.utcnow(),
                 ),
@@ -547,7 +560,7 @@ class _Writer:
                 item.get("animal") or item.get("hh_member_animal"),
                 required=True,
             )
-            count = _to_int(item.get("num_animals") or item.get("hh_member_num_animals")) or 0
+            count = _to_int(item.get("num_animals") or item.get("hh_member_num_animals"))
             self.cursor.execute(
                 """
                 INSERT INTO g2p_livestock_information (
@@ -559,17 +572,26 @@ class _Writer:
                     WHERE partner_id = %s AND livestock_type = %s
                 )
                 """,
-                (partner_id, livestock_type, count, datetime.utcnow(), datetime.utcnow(), partner_id, livestock_type),
+                (
+                    partner_id,
+                    livestock_type,
+                    count if count is not None else 0,
+                    datetime.utcnow(),
+                    datetime.utcnow(),
+                    partner_id,
+                    livestock_type,
+                ),
             )
             if self.cursor.rowcount == 0:
-                self.cursor.execute(
-                    """
-                    UPDATE g2p_livestock_information
-                    SET number_of_livestock = %s, write_date = %s
-                    WHERE partner_id = %s AND livestock_type = %s
-                    """,
-                    (count, datetime.utcnow(), partner_id, livestock_type),
-                )
+                if count is not None:
+                    self.cursor.execute(
+                        """
+                        UPDATE g2p_livestock_information
+                        SET number_of_livestock = %s, write_date = %s
+                        WHERE partner_id = %s AND livestock_type = %s
+                        """,
+                        (count, datetime.utcnow(), partner_id, livestock_type),
+                    )
 
     def replace_many2many(self, partner_id: int, payload: dict[str, Any]) -> None:
         mappings = [
@@ -578,6 +600,8 @@ class _Writer:
             ("finance_accesses", "g2p_finance_access", "g2p_finance_access_res_partner_rel", "g2p_finance_access_id"),
         ]
         for payload_key, lookup_table, rel_table, rel_column in mappings:
+            if not _has_value(payload.get(payload_key)):
+                continue
             ids = [self._resolve_lookup(lookup_table, value) for value in _split_codes(payload.get(payload_key))]
             ids = [value for value in ids if value]
             self.cursor.execute(f"DELETE FROM {rel_table} WHERE res_partner_id = %s", (partner_id,))
@@ -587,8 +611,10 @@ class _Writer:
                     (partner_id, lookup_id),
                 )
 
-        self._replace_water_sources(partner_id, payload.get("crop_water_sources"), "crop_water", "crop_water_source_rel")
-        self._replace_water_sources(partner_id, payload.get("livestock_water_sources"), "livestock_water", "livestock_water_source_rel")
+        if _has_value(payload.get("crop_water_sources")):
+            self._replace_water_sources(partner_id, payload.get("crop_water_sources"), "crop_water", "crop_water_source_rel")
+        if _has_value(payload.get("livestock_water_sources")):
+            self._replace_water_sources(partner_id, payload.get("livestock_water_sources"), "livestock_water", "livestock_water_source_rel")
 
     def _replace_water_sources(self, partner_id: int, values: Any, rel_table: str, partner_column: str) -> None:
         ids = [self._resolve_lookup("g2p_water_source", value) for value in _split_codes(values)]
@@ -712,6 +738,16 @@ def _clean_text(value: Any) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _has_value(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, set, dict)):
+        return bool(value)
+    return True
 
 
 def _selection(value: Any) -> str | None:

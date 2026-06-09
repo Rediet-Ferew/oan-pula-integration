@@ -22,8 +22,9 @@ from mavuno_import_api.odoo_direct_db import (
 
 
 class _FakeCursor:
-    def __init__(self):
+    def __init__(self, rowcount=0):
         self.queries = []
+        self.rowcount = rowcount
 
     def execute(self, query, params=None):
         self.query = query
@@ -64,6 +65,69 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
 
         self.assertIn("registration_date = %s", cursor.query)
         self.assertIn(date.today(), cursor.params)
+
+    def test_find_existing_partner_checks_mavuno_farmer_id_first(self):
+        cursor = _FakeCursor()
+        writer = _Writer(cursor)
+
+        writer.find_existing_partner(
+            {
+                "odk_reference_id": "odk-1",
+                "mavuno_source_metadata": {"farm_id": "ET-a043bae1603803a8-1"},
+                "uid": "1618 4959 3103",
+            }
+        )
+
+        self.assertEqual(cursor.queries[0][1], ("Mavuno Farmer ID", "ET-a043bae1603803a8-1"))
+
+    def test_update_partner_skips_empty_incoming_values(self):
+        cursor = _FakeCursor()
+        writer = _Writer(cursor)
+
+        writer.update_partner(
+            10,
+            {
+                "given_name": "",
+                "family_name": "MILLION",
+                "gf_name_eng": None,
+                "phone_ids": [],
+            },
+        )
+
+        self.assertNotIn("given_name = %s", cursor.query)
+        self.assertNotIn("gf_name_eng = %s", cursor.query)
+        self.assertIn("family_name = %s", cursor.query)
+        self.assertIn("MILLION", cursor.params)
+
+    def test_upsert_land_does_not_replace_existing_values_with_empty_values(self):
+        cursor = _FakeCursor(rowcount=1)
+        writer = _Writer(cursor)
+
+        writer.upsert_land(
+            10,
+            [
+                {
+                    "land_id": "LAND-1",
+                    "land_ownership": "",
+                    "total_land_area": "",
+                    "land_kebele": "",
+                    "land_certificate": None,
+                }
+            ],
+        )
+
+        self.assertIn("SET write_date = write_date", cursor.query)
+        self.assertEqual(cursor.params, (10, "LAND-1"))
+
+    def test_upsert_land_updates_only_non_empty_values(self):
+        cursor = _FakeCursor(rowcount=1)
+        writer = _Writer(cursor)
+
+        writer.upsert_land(10, [{"land_id": "LAND-1", "total_land_area": "2.5"}])
+
+        self.assertIn("total_land_area = %s", cursor.query)
+        self.assertNotIn("land_certificate = %s", cursor.query)
+        self.assertEqual(str(cursor.params[0]), "2.5")
 
     def test_ethiopian_birthdate_is_converted_to_gregorian(self):
         self.assertEqual(_ethiopian_to_gregorian("1987-10-11"), date(1995, 6, 18))
