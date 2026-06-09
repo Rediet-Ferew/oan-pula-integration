@@ -9,6 +9,7 @@ import hashlib
 import json
 import mimetypes
 import re
+import xmlrpc.client
 
 from .config import Settings
 
@@ -37,7 +38,7 @@ class OdooDirectDatabase:
         with self._connect() as connection:
             try:
                 with connection.cursor() as cursor:
-                    helper = _Writer(cursor)
+                    helper = _Writer(cursor, self.settings)
                     partner_id = helper.find_existing_partner(payload)
                     created = partner_id is None
                     if partner_id is None:
@@ -70,9 +71,64 @@ class OdooDirectDatabase:
         return psycopg.connect(self.settings.database_url)
 
 
+class OdooRpcClient:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self._uid: int | None = None
+        self._models = xmlrpc.client.ServerProxy(f"{settings.odoo_url}/xmlrpc/2/object", allow_none=True)
+
+    def _authenticate(self) -> int:
+        if self._uid is not None:
+            return self._uid
+        common = xmlrpc.client.ServerProxy(f"{self.settings.odoo_url}/xmlrpc/2/common", allow_none=True)
+        uid = common.authenticate(
+            self.settings.odoo_db,
+            self.settings.odoo_username,
+            self.settings.odoo_password,
+            {},
+        )
+        if not uid:
+            raise ValueError("Could not authenticate to Odoo XML-RPC with ODOO_USERNAME/ODOO_PASSWORD.")
+        self._uid = uid
+        return uid
+
+    def execute_kw(self, model: str, method: str, args: list[Any], kwargs: dict[str, Any] | None = None) -> Any:
+        return self._models.execute_kw(
+            self.settings.odoo_db,
+            self._authenticate(),
+            self.settings.odoo_password,
+            model,
+            method,
+            args,
+            kwargs or {},
+        )
+
+    def create_storage_file(
+        self,
+        *,
+        name: str,
+        backend_id: int,
+        data_base64: str,
+        tag_id: int | None,
+        registrant_id: int | None,
+    ) -> int:
+        values: dict[str, Any] = {
+            "backend_id": backend_id,
+            "name": name,
+            "data": data_base64,
+        }
+        if tag_id:
+            values["tags_ids"] = [(4, tag_id)]
+        if registrant_id:
+            values["registrant_id"] = registrant_id
+        return self.execute_kw("storage.file", "create", [values])
+
+
 class _Writer:
-    def __init__(self, cursor):
+    def __init__(self, cursor, settings: Settings | None = None):
         self.cursor = cursor
+        self.settings = settings
+        self.odoo_rpc = OdooRpcClient(settings) if settings and settings.odoo_rpc_configured else None
 
     def find_existing_partner(self, payload: dict[str, Any]) -> int | None:
         candidates = [
@@ -338,6 +394,18 @@ class _Writer:
         content_type = _clean_text(certificate.get("content_type")) or _guess_content_type(filename)
         decoded = _decode_base64(content) if content else b""
         now = datetime.utcnow()
+        backend_id = self._default_storage_backend_id()
+        checksum = hashlib.sha1(decoded).hexdigest() if decoded else None
+
+        if content and self.odoo_rpc:
+            storage_file_id = self.odoo_rpc.create_storage_file(
+                name=filename,
+                backend_id=backend_id,
+                data_base64=content,
+                tag_id=self._document_tag("Land Certificate"),
+                registrant_id=partner_id,
+            )
+            return storage_file_id
 
         self.cursor.execute(
             """
@@ -361,7 +429,7 @@ class _Writer:
             RETURNING id
             """,
             (
-                self._default_storage_backend_id(),
+                backend_id,
                 self._default_company_id(),
                 partner_id,
                 filename,
@@ -370,7 +438,7 @@ class _Writer:
                 content_type,
                 len(decoded) if decoded else None,
                 _human_file_size(len(decoded)) if decoded else None,
-                hashlib.sha1(decoded).hexdigest() if decoded else None,
+                checksum,
                 now,
                 now,
             ),
@@ -382,7 +450,7 @@ class _Writer:
                 filename=filename,
                 content_type=content_type,
                 decoded=decoded,
-                checksum=hashlib.sha1(decoded).hexdigest(),
+                checksum=checksum,
             )
         self._tag_storage_file(storage_file_id)
         return storage_file_id
@@ -396,7 +464,6 @@ class _Writer:
         decoded: bytes,
         checksum: str,
     ) -> None:
-        attachment_data = base64.b64encode(decoded)
         self.cursor.execute(
             """
             INSERT INTO ir_attachment (
@@ -418,7 +485,7 @@ class _Writer:
             (
                 filename,
                 storage_file_id,
-                attachment_data,
+                decoded,
                 len(decoded),
                 checksum,
                 content_type,

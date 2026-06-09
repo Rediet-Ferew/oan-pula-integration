@@ -35,10 +35,18 @@ class Settings:
     database_url: str
     database_table: str
     database_create_tables: bool
+    odoo_url: str
+    odoo_db: str
+    odoo_username: str
+    odoo_password: str
 
     @property
     def database_configured(self) -> bool:
         return bool(self.database_url)
+
+    @property
+    def odoo_rpc_configured(self) -> bool:
+        return bool(self.odoo_url and self.odoo_db and self.odoo_username and self.odoo_password)
 
 
 @lru_cache(maxsize=1)
@@ -72,4 +80,8 @@ def get_settings() -> Settings:
         database_url=database_url,
         database_table=os.getenv("MAVUNO_DATABASE_TABLE", "mavuno_import_records"),
         database_create_tables=_env_bool("MAVUNO_DATABASE_CREATE_TABLES", True),
+        odoo_url=os.getenv("ODOO_URL", "").rstrip("/"),
+        odoo_db=os.getenv("ODOO_DB", ""),
+        odoo_username=os.getenv("ODOO_USERNAME", ""),
+        odoo_password=os.getenv("ODOO_PASSWORD", ""),
     )

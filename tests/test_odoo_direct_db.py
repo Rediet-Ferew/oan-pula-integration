@@ -123,7 +123,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
     def test_land_certificate_payload_ignores_unfetched_url(self):
         self.assertIsNone(_land_certificate_payload({"land_certificate": "https://image_url.example"}))
 
-    def test_storage_file_attachment_writes_base64_db_datas(self):
+    def test_storage_file_attachment_writes_raw_db_datas(self):
         cursor = _FakeCursor()
         writer = _Writer(cursor)
 
@@ -136,7 +136,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         )
 
         self.assertIn("INSERT INTO ir_attachment", cursor.query)
-        self.assertEqual(cursor.params[2], b"aGVsbG8=")
+        self.assertEqual(cursor.params[2], b"hello")
         self.assertEqual(cursor.params[3], 5)
 
     def test_normalizes_phone_digits(self):

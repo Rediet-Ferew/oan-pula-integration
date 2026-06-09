@@ -1,0 +1,211 @@
+{
+  "source": "mavuno",
+  "batch_request_template": {
+    "batch_reference": "mavuno-image-link-path-test-2026-05-18-005",
+    "chunk_size": 1,
+    "stop_on_error": false,
+    "records": [
+      {
+        "record_id": "mavuno-image-link-path-0005",
+        "payload": {
+          "submission": {
+            "submitted_at": "2026-05-18T16:30:00Z",
+            "response_id": "image-link-path-response-0005",
+            "enumerator": {
+              "name": "Fifth Image Link Tester",
+              "external_id": "enum-image-link-0005",
+              "coordinator": "ATI Regional Coordinator",
+              "organization": "ATI",
+              "device_id": "image-link-device-005",
+              "app_version": "4.12.6"
+            },
+            "boxes_pula_id": "ET_ATI_IMAGE_LINK_PATH_005"
+          },
+          "household": {
+            "is_household_head": true,
+            "registration_links": {
+              "member_registered": false,
+              "head_registered": false,
+              "member_reference_id": "ET-image-link-member-ref-0005",
+              "relationship_with_head": "Head",
+              "relationship_to_head": "Head",
+              "other_relationship_with_head": "None",
+              "other_relationship_to_head": "None"
+            },
+            "summary": {
+              "size_of_family": 7,
+              "number_of_children": 4,
+              "number_of_males": 3,
+              "number_of_females": 4
+            }
+          },
+          "farmer": {
+            "reference_id": "ET-image-link-farmer-0005",
+            "is_farmer": true,
+            "national_id": {
+              "type": "uid",
+              "value": "810801326776"
+            },
+            "names": {
+              "english": {
+                "given": "RUTH",
+                "family": "GETACHEW",
+                "grandfather": "TADESSE",
+                "full_name": "RUTH GETACHEW TADESSE"
+              },
+              "amharic": {
+                "given": "RUTH-AMH",
+                "family": "GETACHEW-AMH",
+                "grandfather": "TADESSE-AMH"
+              },
+              "other": {
+                "given": "RUTH-OTHER",
+                "family": "GETACHEW-OTHER",
+                "grandfather": "TADESSE-OTHER"
+              }
+            },
+            "demographics": {
+              "gender": "female",
+              "birthdate": "1990-11-05",
+              "age": 35,
+              "is_disabled": false,
+              "marital_status": "married",
+              "education": "secondary",
+              "is_psnp_user": true
+            },
+            "contact": {
+              "has_personal_phone": true,
+              "email": "ruth.getachew@example.com",
+              "phones": [
+                {
+                  "number": "+251944555669",
+                  "type": "primary"
+                }
+              ]
+            },
+            "location": {
+              "region": "Amhara",
+              "zone": "North Gojjam",
+              "woreda": "Yilmana Densa",
+              "kebele": "Konchgoshye",
+              "primary_language_code": "Amharic",
+              "coordinates": [
+                42.170318,
+                9.872351
+              ]
+            },
+            "livelihood": {
+              "farming_type": "mixed_farming",
+              "income_sources": [
+                "crop_sale",
+                "livestock_sale",
+                "government_support"
+              ],
+              "other_income_source": "seedling nursery"
+            },
+            "memberships": {
+              "primary_cooperative": {
+                "is_member": true,
+                "code": "primary_coop_test",
+                "other_name": "Konchgoshye Primary Coop"
+              },
+              "cooperative_union": {
+                "is_member": true,
+                "code": "union_test",
+                "other_name": "Yilmana Densa Union"
+              },
+              "farmer_cluster": {
+                "is_member": true,
+                "primary_commodity": "wheat",
+                "role": "member"
+              }
+            },
+            "production": {
+              "crop_water_sources": [
+                "rain",
+                "irrigation"
+              ],
+              "livestock_water_sources": [
+                "river",
+                "well"
+              ],
+              "inputs": {
+                "uses_fertilizer": true,
+                "uses_pesticide": true,
+                "uses_insecticide": true,
+                "uses_improved_seed": true
+              },
+              "machinery": {
+                "has_access": true,
+                "types": [
+                  "tractor",
+                  "thresher"
+                ]
+              },
+              "finance": {
+                "has_access": true,
+                "sources": [
+                  "microfinance",
+                  "sacco"
+                ]
+              },
+              "land_information": [
+                {
+                  "land_id": "AM/NG/YD/KG/PATH/005",
+                  "ownership_type": "owner",
+                  "total_land_area": 2.6,
+                  "kebele": "Konchgoshye",
+                  "certificate": true,
+                  "narlais_match": false,
+                  "land_certificate_image": "https://fastly.picsum.photos/id/649/200/300.jpg?hmac=3hfKZ0fzc7Ie_jSDrRCLD-bO3e71sZ_5xyZmJQXyNFg"
+                }
+              ],
+              "crop_information": [
+                {
+                  "crop_code": "wheat",
+                  "crop_date": "2026-05-18"
+                },
+                {
+                  "crop_code": "maize",
+                  "crop_date": "2026-05-18"
+                }
+              ],
+              "livestock_information": [
+                {
+                  "livestock_code": "cattle",
+                  "count": 3
+                },
+                {
+                  "livestock_code": "sheep",
+                  "count": 6
+                }
+              ]
+            }
+          },
+          "additional_farmers": [],
+          "survey_images": [
+            {
+              "label": "farmer_photo",
+              "url": "https://fastly.picsum.photos/id/649/200/300.jpg?hmac=3hfKZ0fzc7Ie_jSDrRCLD-bO3e71sZ_5xyZmJQXyNFg"
+            },
+            {
+              "label": "field_photo",
+              "url": "https://fastly.picsum.photos/id/649/200/300.jpg?hmac=3hfKZ0fzc7Ie_jSDrRCLD-bO3e71sZ_5xyZmJQXyNFg"
+            }
+          ],
+          "source_metadata": {
+            "response_id": "image-link-path-response-0005",
+            "farm_id": "ET-image-link-farm-0005",
+            "cce_id": "cce-image-link-0005",
+            "farmer_id": "farmer-image-link-0005",
+            "project_id": "19410",
+            "uai_identifier": "Yilmana-Densa-Konchgoshye-Path",
+            "questionnaire_version": 268,
+            "sync_source": "mavuno",
+            "is_test": true
+          }
+        }
+      }
+    ]
+  }
+}

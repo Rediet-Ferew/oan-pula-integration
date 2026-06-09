@@ -6,6 +6,9 @@ services:
       - .env
     ports:
       - "${MAVUNO_API_PORT:-8010}:${MAVUNO_API_PORT:-8010}"
+    networks:
+      - default
+      - odoo_network
     depends_on:
       db:
         condition: service_healthy
@@ -39,4 +42,4 @@ volumes:
 networks:
   odoo_network:
     external: true
-    name: user_default
+    name: ${ODOO_DOCKER_NETWORK:-user_default}

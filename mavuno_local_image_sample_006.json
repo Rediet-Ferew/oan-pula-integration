@@ -1,0 +1,204 @@
+{
+  "source": "mavuno",
+  "batch_request_template": {
+    "batch_reference": "mavuno-local-image-path-test-2026-05-18-006",
+    "chunk_size": 1,
+    "stop_on_error": false,
+    "records": [
+      {
+        "record_id": "mavuno-local-image-path-0006",
+        "payload": {
+          "submission": {
+            "submitted_at": "2026-05-18T17:00:00Z",
+            "response_id": "local-image-path-response-0006",
+            "enumerator": {
+              "name": "Local Image Tester",
+              "external_id": "enum-local-image-0006",
+              "coordinator": "ATI Regional Coordinator",
+              "organization": "ATI",
+              "device_id": "local-image-device-006",
+              "app_version": "4.12.6"
+            },
+            "boxes_pula_id": "ET_ATI_LOCAL_IMAGE_PATH_006"
+          },
+          "household": {
+            "is_household_head": true,
+            "registration_links": {
+              "member_registered": false,
+              "head_registered": false,
+              "member_reference_id": "ET-local-image-member-ref-0006",
+              "relationship_with_head": "Head",
+              "relationship_to_head": "Head",
+              "other_relationship_with_head": "None",
+              "other_relationship_to_head": "None"
+            },
+            "summary": {
+              "size_of_family": 5,
+              "number_of_children": 2,
+              "number_of_males": 2,
+              "number_of_females": 3
+            }
+          },
+          "farmer": {
+            "reference_id": "ET-local-image-farmer-0006",
+            "is_farmer": true,
+            "national_id": {
+              "type": "uid",
+              "value": "810801326777"
+            },
+            "names": {
+              "english": {
+                "given": "SELAM",
+                "family": "ABEBE",
+                "grandfather": "KASSA",
+                "full_name": "SELAM ABEBE KASSA"
+              },
+              "amharic": {
+                "given": "SELAM-AMH",
+                "family": "ABEBE-AMH",
+                "grandfather": "KASSA-AMH"
+              },
+              "other": {
+                "given": "SELAM-OTHER",
+                "family": "ABEBE-OTHER",
+                "grandfather": "KASSA-OTHER"
+              }
+            },
+            "demographics": {
+              "gender": "female",
+              "birthdate": "1993-04-21",
+              "age": 33,
+              "is_disabled": false,
+              "marital_status": "married",
+              "education": "primary",
+              "is_psnp_user": false
+            },
+            "contact": {
+              "has_personal_phone": true,
+              "email": "selam.abebe@example.com",
+              "phones": [
+                {
+                  "number": "+251944555670",
+                  "type": "primary"
+                }
+              ]
+            },
+            "location": {
+              "region": "Amhara",
+              "zone": "North Gojjam",
+              "woreda": "Yilmana Densa",
+              "kebele": "Konchgoshye",
+              "primary_language_code": "Amharic",
+              "coordinates": [
+                42.170512,
+                9.872689
+              ]
+            },
+            "livelihood": {
+              "farming_type": "crop_farming",
+              "income_sources": [
+                "crop_sale",
+                "daily_labor"
+              ],
+              "other_income_source": "local produce sales"
+            },
+            "memberships": {
+              "primary_cooperative": {
+                "is_member": true,
+                "code": "primary_coop_test",
+                "other_name": "Konchgoshye Primary Coop"
+              },
+              "cooperative_union": {
+                "is_member": false,
+                "code": null,
+                "other_name": null
+              },
+              "farmer_cluster": {
+                "is_member": true,
+                "primary_commodity": "maize",
+                "role": "member"
+              }
+            },
+            "production": {
+              "crop_water_sources": [
+                "rain"
+              ],
+              "livestock_water_sources": [
+                "river"
+              ],
+              "inputs": {
+                "uses_fertilizer": true,
+                "uses_pesticide": false,
+                "uses_insecticide": false,
+                "uses_improved_seed": true
+              },
+              "machinery": {
+                "has_access": false,
+                "types": []
+              },
+              "finance": {
+                "has_access": true,
+                "sources": [
+                  "microfinance"
+                ]
+              },
+              "land_information": [
+                {
+                  "land_id": "AM/NG/YD/KG/PATH/006",
+                  "ownership_type": "owner",
+                  "total_land_area": 1.9,
+                  "kebele": "Konchgoshye",
+                  "certificate": true,
+                  "narlais_match": false,
+                  "land_certificate_image": "images/MAY 9 HEADER (1).png"
+                }
+              ],
+              "crop_information": [
+                {
+                  "crop_code": "maize",
+                  "crop_date": "2026-05-18"
+                },
+                {
+                  "crop_code": "barley",
+                  "crop_date": "2026-05-18"
+                }
+              ],
+              "livestock_information": [
+                {
+                  "livestock_code": "goat",
+                  "count": 4
+                },
+                {
+                  "livestock_code": "chicken",
+                  "count": 10
+                }
+              ]
+            }
+          },
+          "additional_farmers": [],
+          "survey_images": [
+            {
+              "label": "farmer_photo",
+              "url": "images/MAY 9 HEADER (1).png"
+            },
+            {
+              "label": "field_photo",
+              "url": "images/MAY 9 HEADER (1).png"
+            }
+          ],
+          "source_metadata": {
+            "response_id": "local-image-path-response-0006",
+            "farm_id": "ET-local-image-farm-0006",
+            "cce_id": "cce-local-image-0006",
+            "farmer_id": "farmer-local-image-0006",
+            "project_id": "19410",
+            "uai_identifier": "Yilmana-Densa-Konchgoshye-Path",
+            "questionnaire_version": 268,
+            "sync_source": "mavuno",
+            "is_test": true
+          }
+        }
+      }
+    ]
+  }
+}
