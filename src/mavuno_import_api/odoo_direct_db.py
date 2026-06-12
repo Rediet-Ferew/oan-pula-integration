@@ -7,6 +7,7 @@ from typing import Any
 import base64
 import hashlib
 import json
+import logging
 import mimetypes
 import re
 import xmlrpc.client
@@ -14,9 +15,13 @@ import xmlrpc.client
 from .config import Settings
 
 
+logger = logging.getLogger(__name__)
+
 _UID_RE = re.compile(r"^\d{4} \d{4} \d{4}$")
 _RID_RE = re.compile(r"^\d{29}$")
 _DIGITS_RE = re.compile(r"\D+")
+_FINALIZED_FARMER_ODK_ACK_RE = re.compile(r"^[A-Z]{3}-\d{4}-\d{4}-\d{4}-\d{4}-\d{6}$")
+_FINALIZED_FARMER_ODK_ACK_SQL_RE = r"^[A-Z]{3}-[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{6}$"
 IMPORT_SOURCE_CODE = "pula"
 
 
@@ -27,6 +32,12 @@ class DirectImportResult:
     created: bool
     skipped: bool = False
     reason: str | None = None
+
+
+@dataclass(frozen=True)
+class ImageAttachmentResult:
+    storage_file_id: int
+    land_information_id: int
 
 
 class OdooDirectDatabase:
@@ -43,15 +54,34 @@ class OdooDirectDatabase:
                     helper = _Writer(cursor, self.settings)
                     partner_id = helper.find_existing_partner(payload)
                     created = partner_id is None
-                    if partner_id is None:
-                        partner_id = helper.create_partner(payload)
-                    elif not allow_updates:
-                        cursor.execute("SELECT name FROM res_partner WHERE id = %s", (partner_id,))
-                        row = cursor.fetchone()
+                    finalized_ack_id = (
+                        helper.finalized_farmer_odk_ack_id(partner_id)
+                        if partner_id is not None
+                        else _clean_text(payload.get("odk_reference_id"))
+                        if _should_use_farmer_odk_ack_id(payload)
+                        else None
+                    )
+                    if _is_finalized_farmer_odk_ack_id(finalized_ack_id):
+                        partner_name = helper.partner_name(partner_id) if partner_id is not None else None
                         connection.commit()
                         return DirectImportResult(
                             partner_id=partner_id,
-                            partner_name=row[0] if row else None,
+                            partner_name=partner_name,
+                            created=False,
+                            skipped=True,
+                            reason=(
+                                "Farmer ODK ACK ID already has finalized format; "
+                                f"import skipped for {finalized_ack_id}."
+                            ),
+                        )
+                    if partner_id is None:
+                        partner_id = helper.create_partner(payload)
+                    elif not allow_updates:
+                        partner_name = helper.partner_name(partner_id)
+                        connection.commit()
+                        return DirectImportResult(
+                            partner_id=partner_id,
+                            partner_name=partner_name,
                             created=False,
                             skipped=True,
                             reason="Existing partner matched; updates are disabled by MAVUNO_IMPORT_ALLOW_UPDATES=false.",
@@ -61,7 +91,7 @@ class OdooDirectDatabase:
 
                     helper.upsert_ids(partner_id, payload)
                     helper.upsert_phones(partner_id, payload)
-                    helper.upsert_land(partner_id, payload.get("land_information_ids") or [])
+                    helper.upsert_land(partner_id, payload.get("land_information_ids") or [], create_land_certificates=False)
                     helper.upsert_crops(partner_id, payload.get("crop_information_ids") or [])
                     helper.upsert_livestock(partner_id, payload.get("livestock_information_ids") or [])
                     helper.replace_many2many(partner_id, payload)
@@ -74,6 +104,52 @@ class OdooDirectDatabase:
                 raise
 
         return DirectImportResult(partner_id=partner_id, partner_name=row[0] if row else None, created=created)
+
+    def attach_land_certificate_image(
+        self,
+        *,
+        partner_id: int,
+        land_id: str | None,
+        certificate: dict[str, Any],
+    ) -> ImageAttachmentResult:
+        if not self.settings.odoo_rpc_configured:
+            raise RuntimeError("Odoo XML-RPC credentials are required to attach visible image files.")
+
+        payload = {
+            "land_certificate": certificate,
+        }
+        certificate_payload = _land_certificate_payload(payload)
+        if not certificate_payload:
+            raise ValueError("Image action does not contain fetched base64 certificate content.")
+        if not land_id:
+            raise ValueError("Land certificate image actions require a land_id target key.")
+
+        with self._connect() as connection:
+            try:
+                with connection.cursor() as cursor:
+                    helper = _Writer(cursor, self.settings)
+                    storage_file_id = helper.create_storage_file_via_rpc(certificate_payload, partner_id)
+                    cursor.execute(
+                        """
+                        UPDATE g2p_land_information
+                        SET land_certificate = %s,
+                            certficate_provided = true,
+                            write_date = %s
+                        WHERE partner_id = %s
+                          AND land_id = %s
+                        RETURNING id
+                        """,
+                        (storage_file_id, datetime.utcnow(), partner_id, land_id),
+                    )
+                    row = cursor.fetchone()
+                    if not row:
+                        raise ValueError(f"No land information row found for partner_id={partner_id} land_id={land_id!r}.")
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+
+        return ImageAttachmentResult(storage_file_id=storage_file_id, land_information_id=row[0])
 
     def _connect(self):
         try:
@@ -146,11 +222,12 @@ class _Writer:
     def find_existing_partner(self, payload: dict[str, Any]) -> int | None:
         candidates = [
             ("Mavuno Farmer ID", _mavuno_farm_id(payload)),
-            ("Farmer ODK ACK ID", payload.get("odk_reference_id")),
             ("UID", payload.get("uid")),
             ("RID", payload.get("rid")),
             ("FAN", payload.get("fan")),
         ]
+        if _should_use_farmer_odk_ack_id(payload):
+            candidates.insert(1, ("Farmer ODK ACK ID", payload.get("odk_reference_id")))
         for id_type, value in candidates:
             if not value:
                 continue
@@ -169,6 +246,28 @@ class _Writer:
             if row:
                 return row[0]
         return None
+
+    def finalized_farmer_odk_ack_id(self, partner_id: int) -> str | None:
+        self.cursor.execute(
+            """
+            SELECT reg.value
+            FROM g2p_reg_id reg
+            JOIN g2p_id_type typ ON typ.id = reg.id_type
+            WHERE reg.partner_id = %s
+              AND typ.name = 'Farmer ODK ACK ID'
+              AND reg.value ~ %s
+            ORDER BY reg.id
+            LIMIT 1
+            """,
+            (partner_id, _FINALIZED_FARMER_ODK_ACK_SQL_RE),
+        )
+        row = self.cursor.fetchone()
+        return row[0] if row else None
+
+    def partner_name(self, partner_id: int) -> str | None:
+        self.cursor.execute("SELECT name FROM res_partner WHERE id = %s", (partner_id,))
+        row = self.cursor.fetchone()
+        return row[0] if row else None
 
     def create_partner(self, payload: dict[str, Any]) -> int:
         values = self._partner_values(payload)
@@ -275,12 +374,13 @@ class _Writer:
 
     def upsert_ids(self, partner_id: int, payload: dict[str, Any]) -> None:
         ids = [
-            ("Farmer ODK ACK ID", payload.get("odk_reference_id")),
             ("Mavuno Farmer ID", _mavuno_farm_id(payload)),
             ("UID", payload.get("uid")),
             ("RID", payload.get("rid")),
             ("FAN", payload.get("fan")),
         ]
+        if _should_use_farmer_odk_ack_id(payload):
+            ids.insert(0, ("Farmer ODK ACK ID", payload.get("odk_reference_id")))
         for type_name, value in ids:
             if not value:
                 continue
@@ -329,10 +429,12 @@ class _Writer:
                 ),
             )
 
-    def upsert_land(self, partner_id: int, items: list[dict[str, Any]]) -> None:
+    def upsert_land(self, partner_id: int, items: list[dict[str, Any]], *, create_land_certificates: bool = True) -> None:
         for item in items:
             land_id = item.get("land_id") or item.get("hh_member_land_id")
-            land_certificate_id = self._create_storage_file(_land_certificate_payload(item), partner_id)
+            land_certificate_id = (
+                self._create_storage_file(_land_certificate_payload(item), partner_id) if create_land_certificates else None
+            )
             incoming_ownership = item.get("land_ownership") or item.get("hh_member_land_ownership")
             incoming_total_area = item.get("total_land_area") or item.get("hh_member_total_land_area")
             incoming_kebele = item.get("land_kebele") or item.get("hh_member_land_kebele")
@@ -424,14 +526,20 @@ class _Writer:
         checksum = hashlib.sha1(decoded).hexdigest() if decoded else None
 
         if content and self.odoo_rpc:
-            storage_file_id = self.odoo_rpc.create_storage_file(
-                name=filename,
-                backend_id=backend_id,
-                data_base64=content,
-                tag_id=self._document_tag("Land Certificate"),
-                registrant_id=partner_id,
-            )
-            return storage_file_id
+            try:
+                storage_file_id = self.odoo_rpc.create_storage_file(
+                    name=filename,
+                    backend_id=backend_id,
+                    data_base64=content,
+                    tag_id=self._document_tag("Land Certificate"),
+                    registrant_id=partner_id,
+                )
+                return storage_file_id
+            except Exception:
+                logger.warning(
+                    "Falling back to direct DB storage.file creation after Odoo XML-RPC failed.",
+                    exc_info=True,
+                )
 
         self.cursor.execute(
             """
@@ -480,6 +588,23 @@ class _Writer:
             )
         self._tag_storage_file(storage_file_id)
         return storage_file_id
+
+    def create_storage_file_via_rpc(self, certificate: dict[str, Any], partner_id: int) -> int:
+        if not self.odoo_rpc:
+            raise RuntimeError("Odoo XML-RPC is not configured.")
+
+        content = _clean_base64(certificate.get("content") or certificate.get("data_base64"))
+        if not content:
+            raise ValueError("Image action does not contain base64 content.")
+
+        filename = _clean_text(certificate.get("filename")) or "land_certificate"
+        return self.odoo_rpc.create_storage_file(
+            name=filename,
+            backend_id=self._default_storage_backend_id(),
+            data_base64=content,
+            tag_id=self._document_tag("Land Certificate"),
+            registrant_id=partner_id,
+        )
 
     def _attach_storage_file_data(
         self,
@@ -753,6 +878,11 @@ def _clean_text(value: Any) -> str | None:
     return text or None
 
 
+def _is_finalized_farmer_odk_ack_id(value: Any) -> bool:
+    text = _clean_text(value)
+    return bool(text and _FINALIZED_FARMER_ODK_ACK_RE.match(text))
+
+
 def _has_value(value: Any) -> bool:
     if value is None:
         return False
@@ -997,6 +1127,20 @@ def _mavuno_farm_id(payload: dict[str, Any]) -> str | None:
     if not isinstance(metadata, dict):
         return None
     return _clean_text(metadata.get("farm_id"))
+
+
+def _payload_source(payload: dict[str, Any]) -> str | None:
+    metadata = payload.get("mavuno_source_metadata") or {}
+    if isinstance(metadata, dict):
+        source = metadata.get("sync_source") or metadata.get("source")
+        if source:
+            return str(source).strip().lower()
+    source = payload.get("source")
+    return str(source).strip().lower() if source else None
+
+
+def _should_use_farmer_odk_ack_id(payload: dict[str, Any]) -> bool:
+    return _payload_source(payload) == "odk"
 
 
 def _jsonb(value: Any) -> Any:

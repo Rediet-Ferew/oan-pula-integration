@@ -8,6 +8,7 @@ from mavuno_import_api.odoo_direct_db import (
     _clean_base64,
     _format_uid,
     _ethiopian_to_gregorian,
+    _is_finalized_farmer_odk_ack_id,
     _land_certificate_payload,
     _land_certificate_value,
     _land_certificate_provided,
@@ -16,6 +17,7 @@ from mavuno_import_api.odoo_direct_db import (
     _normalize_education,
     _normalize_land_ownership,
     _normalize_phone,
+    _should_use_farmer_odk_ack_id,
     _split_codes,
     _validate_farmer_payload,
 )
@@ -34,6 +36,8 @@ class _FakeCursor:
     def fetchone(self):
         if "FROM res_company" in self.query:
             return (1,)
+        if "FROM g2p_id_type" in self.query:
+            return (self.params[0],)
         return None
 
 
@@ -80,6 +84,71 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
 
         self.assertEqual(cursor.queries[0][1], ("Mavuno Farmer ID", "ET-a043bae1603803a8-1"))
 
+    def test_find_existing_partner_does_not_use_farmer_odk_ack_id_for_mavuno_source(self):
+        cursor = _FakeCursor()
+        writer = _Writer(cursor)
+
+        writer.find_existing_partner(
+            {
+                "odk_reference_id": "ET-mavuno-reference",
+                "uid": "1618 4959 3103",
+                "mavuno_source_metadata": {"sync_source": "mavuno"},
+            }
+        )
+
+        queried_types = [params[0] for _, params in cursor.queries]
+        self.assertNotIn("Farmer ODK ACK ID", queried_types)
+        self.assertIn("UID", queried_types)
+
+    def test_find_existing_partner_uses_farmer_odk_ack_id_for_odk_source(self):
+        cursor = _FakeCursor()
+        writer = _Writer(cursor)
+
+        writer.find_existing_partner(
+            {
+                "odk_reference_id": "ODK-reference",
+                "uid": "1618 4959 3103",
+                "mavuno_source_metadata": {"sync_source": "odk"},
+            }
+        )
+
+        queried_types = [params[0] for _, params in cursor.queries]
+        self.assertIn("Farmer ODK ACK ID", queried_types)
+
+    def test_upsert_ids_does_not_write_farmer_odk_ack_id_for_mavuno_source(self):
+        cursor = _FakeCursor()
+        writer = _Writer(cursor)
+
+        writer.upsert_ids(
+            10,
+            {
+                "odk_reference_id": "ET-mavuno-reference",
+                "uid": "1618 4959 3103",
+                "mavuno_source_metadata": {
+                    "sync_source": "mavuno",
+                    "farm_id": "ET-mavuno-farm",
+                },
+            },
+        )
+
+        inserted_types = [params[1] for _, params in cursor.queries if params and len(params) > 1]
+        self.assertNotIn("Farmer ODK ACK ID", inserted_types)
+
+    def test_upsert_ids_writes_farmer_odk_ack_id_for_odk_source(self):
+        cursor = _FakeCursor()
+        writer = _Writer(cursor)
+
+        writer.upsert_ids(
+            10,
+            {
+                "odk_reference_id": "ODK-reference",
+                "mavuno_source_metadata": {"sync_source": "odk"},
+            },
+        )
+
+        inserted_types = [params[1] for _, params in cursor.queries if params and len(params) > 1]
+        self.assertIn("Farmer ODK ACK ID", inserted_types)
+
     def test_direct_import_can_skip_existing_partner_updates(self):
         class _Connection:
             def __init__(self):
@@ -117,6 +186,8 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                 self.params = params
 
             def fetchone(self):
+                if "reg.value ~" in self.query:
+                    return None
                 if "FROM g2p_reg_id" in self.query:
                     return (63,)
                 if "FROM res_partner" in self.query:
@@ -135,6 +206,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                 "given_name": "LINK",
                 "family_name": "PATH",
                 "odk_reference_id": "ET-existing",
+                "mavuno_source_metadata": {"sync_source": "odk"},
             },
             allow_updates=False,
         )
@@ -144,6 +216,136 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         self.assertFalse(result.created)
         self.assertEqual(result.partner_id, 63)
         self.assertEqual(result.partner_name, "LINK PATH FARMER")
+
+    def test_direct_import_skips_incoming_finalized_farmer_odk_ack_id(self):
+        class _Connection:
+            def __init__(self):
+                self.cursor_instance = _Cursor()
+                self.committed = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def cursor(self):
+                return self.cursor_instance
+
+            def commit(self):
+                self.committed = True
+
+            def rollback(self):
+                pass
+
+        class _Cursor:
+            def __init__(self):
+                self.query = ""
+                self.queries = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def execute(self, query, params=None):
+                self.query = query
+                self.queries.append(query)
+
+            def fetchone(self):
+                return None
+
+        from mavuno_import_api.odoo_direct_db import OdooDirectDatabase
+
+        database = OdooDirectDatabase.__new__(OdooDirectDatabase)
+        database.settings = None
+        connection = _Connection()
+        database._connect = lambda: connection
+
+        result = database.import_farmer(
+            {
+                "given_name": "ACK",
+                "family_name": "FINALIZED",
+                "odk_reference_id": "DBW-9931-6384-2025-0710-173412",
+                "mavuno_source_metadata": {"sync_source": "odk"},
+            },
+            allow_updates=True,
+        )
+
+        self.assertTrue(connection.committed)
+        self.assertTrue(result.skipped)
+        self.assertIsNone(result.partner_id)
+        self.assertFalse(any("INSERT INTO res_partner" in query for query in connection.cursor_instance.queries))
+
+    def test_direct_import_skips_existing_partner_with_finalized_farmer_odk_ack_id(self):
+        class _Connection:
+            def __init__(self):
+                self.cursor_instance = _Cursor()
+                self.committed = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def cursor(self):
+                return self.cursor_instance
+
+            def commit(self):
+                self.committed = True
+
+            def rollback(self):
+                pass
+
+        class _Cursor:
+            def __init__(self):
+                self.query = ""
+                self.params = None
+                self.queries = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def execute(self, query, params=None):
+                self.query = query
+                self.params = params
+                self.queries.append(query)
+
+            def fetchone(self):
+                if "reg.value ~" in self.query:
+                    return ("DBW-9931-6384-2025-0710-173412",)
+                if "FROM g2p_reg_id" in self.query:
+                    return (63,)
+                if "FROM res_partner" in self.query:
+                    return ("FINALIZED ACK FARMER",)
+                return None
+
+        from mavuno_import_api.odoo_direct_db import OdooDirectDatabase
+
+        database = OdooDirectDatabase.__new__(OdooDirectDatabase)
+        database.settings = None
+        connection = _Connection()
+        database._connect = lambda: connection
+
+        result = database.import_farmer(
+            {
+                "given_name": "SHOULD",
+                "family_name": "NOTUPDATE",
+                "uid": "1618 4959 3103",
+            },
+            allow_updates=True,
+        )
+
+        self.assertTrue(connection.committed)
+        self.assertTrue(result.skipped)
+        self.assertEqual(result.partner_id, 63)
+        self.assertEqual(result.partner_name, "FINALIZED ACK FARMER")
+        self.assertFalse(any("UPDATE res_partner" in query for query in connection.cursor_instance.queries))
 
     def test_update_partner_skips_empty_incoming_values(self):
         cursor = _FakeCursor()
@@ -204,6 +406,16 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         self.assertEqual(_format_uid("161849593103"), "1618 4959 3103")
         self.assertEqual(_format_uid("1618 4959 3103"), "1618 4959 3103")
         self.assertIsNone(_format_uid("123"))
+
+    def test_finalized_farmer_odk_ack_id_format(self):
+        self.assertTrue(_is_finalized_farmer_odk_ack_id("DBW-9931-6384-2025-0710-173412"))
+        self.assertFalse(_is_finalized_farmer_odk_ack_id("ET-existing"))
+        self.assertFalse(_is_finalized_farmer_odk_ack_id("dbw-9931-6384-2025-0710-173412"))
+
+    def test_farmer_odk_ack_id_is_only_used_for_odk_source(self):
+        self.assertTrue(_should_use_farmer_odk_ack_id({"mavuno_source_metadata": {"sync_source": "odk"}}))
+        self.assertFalse(_should_use_farmer_odk_ack_id({"mavuno_source_metadata": {"sync_source": "mavuno"}}))
+        self.assertFalse(_should_use_farmer_odk_ack_id({}))
 
     def test_normalizes_common_selection_aliases(self):
         self.assertEqual(_normalize_education("can_read_write"), "read_write")

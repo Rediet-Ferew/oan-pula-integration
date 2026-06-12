@@ -13,8 +13,8 @@ from starlette.responses import JSONResponse
 import uvicorn
 
 from .config import get_settings
-from .database import MavunoDatabase
-from .odoo_direct_db import OdooDirectDatabase
+from .database import ImageActionRecord, MavunoDatabase
+from .odoo_direct_db import OdooDirectDatabase, _land_certificate_payload
 from .image_payload import enrich_payload_images
 from .schemas import (
     MavunoBatchImportRequest,
@@ -139,6 +139,93 @@ def _chunk_records(records, chunk_size):
         yield start, records[start : start + chunk_size]
 
 
+def _image_has_content(image: dict) -> bool:
+    return bool(image.get("data_base64") or image.get("content"))
+
+
+def _queue_image_actions(
+    database: MavunoDatabase,
+    *,
+    batch_reference: str | None,
+    record_id: str | None,
+    intake_id: int | None,
+    partner_id: int | None,
+    mapped_payload: dict,
+) -> list[ImageActionRecord]:
+    actions = []
+
+    for item in mapped_payload.get("land_information_ids") or []:
+        certificate = _land_certificate_payload(item)
+        if not certificate:
+            continue
+        land_id = item.get("land_id") or item.get("hh_member_land_id")
+        actions.append(
+            database.insert_image_action(
+                batch_reference=batch_reference,
+                record_id=record_id,
+                intake_id=intake_id,
+                partner_id=partner_id,
+                target_model="g2p_land_information",
+                target_key=land_id,
+                image_label="land_certificate",
+                image_payload=certificate,
+            )
+        )
+
+    for image in mapped_payload.get("survey_images") or []:
+        if not isinstance(image, dict) or not _image_has_content(image):
+            continue
+        label = image.get("label") or "survey_image"
+        actions.append(
+            database.insert_image_action(
+                batch_reference=batch_reference,
+                record_id=record_id,
+                intake_id=intake_id,
+                partner_id=partner_id,
+                target_model="res_partner",
+                target_key=label,
+                image_label=label,
+                image_payload=image,
+            )
+        )
+
+    return actions
+
+
+def _process_image_actions(
+    actions: list[ImageActionRecord],
+    *,
+    database: MavunoDatabase,
+    direct_database: OdooDirectDatabase,
+) -> dict[str, int]:
+    counts = {"processed": 0, "pending": 0, "skipped": 0, "failed": 0}
+
+    for action in actions:
+        try:
+            if action.target_model == "g2p_land_information" and action.image_label == "land_certificate":
+                if action.partner_id is None:
+                    raise ValueError("Image action is missing partner_id.")
+                result = direct_database.attach_land_certificate_image(
+                    partner_id=action.partner_id,
+                    land_id=action.target_key,
+                    certificate=action.image_payload,
+                )
+                database.update_image_action(
+                    action.id,
+                    status="success",
+                    storage_file_id=result.storage_file_id,
+                )
+                counts["processed"] += 1
+                continue
+
+            counts["pending"] += 1
+        except Exception as exc:
+            database.update_image_action(action.id, status="failed", error=str(exc))
+            counts["failed"] += 1
+
+    return counts
+
+
 @app.get("/mavuno/health", response_model=MavunoHealthResponse)
 def health() -> MavunoHealthResponse:
     if not settings.database_configured:
@@ -201,16 +288,20 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
         database = _database() if settings.import_write_target == "staging" else None
         direct_database = _direct_database() if settings.import_write_target == "odoo_direct" else None
         intake_database = _database() if settings.intake_enabled else None
+        image_action_database = _database() if direct_database else None
         if database:
             database.ensure_schema()
         if intake_database:
             intake_database.ensure_intake_schema()
+        if image_action_database:
+            image_action_database.ensure_image_action_schema()
 
         chunks = []
         processed = 0
         succeeded = 0
         skipped = 0
         failed = 0
+        queued_image_actions: list[ImageActionRecord] = []
 
         for chunk_index, (start, chunk_records) in enumerate(_chunk_records(payload.records, payload.chunk_size), start=1):
             chunk_results = []
@@ -293,6 +384,17 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
                                 mapped_payload=mapped_payload,
                                 partner_id=imported.partner_id,
                                 partner_name=imported.partner_name,
+                            )
+                        if image_action_database:
+                            queued_image_actions.extend(
+                                _queue_image_actions(
+                                    image_action_database,
+                                    batch_reference=payload.batch_reference,
+                                    record_id=record.record_id,
+                                    intake_id=intake_id,
+                                    partner_id=imported.partner_id,
+                                    mapped_payload=mapped_payload,
+                                )
                             )
                         chunk_succeeded += 1
                         chunk_results.append(
@@ -380,6 +482,14 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
             if payload.stop_on_error and chunk_result["failed"]:
                 break
 
+        image_action_counts = {"processed": 0, "pending": 0, "skipped": 0, "failed": 0}
+        if image_action_database and direct_database and queued_image_actions:
+            image_action_counts = _process_image_actions(
+                queued_image_actions,
+                database=image_action_database,
+                direct_database=direct_database,
+            )
+
         response = MavunoBatchImportResponse(
             batch_reference=payload.batch_reference,
             import_xmlid=xmlid,
@@ -392,6 +502,11 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
             succeeded=succeeded,
             skipped=skipped,
             failed=failed,
+            image_actions_queued=len(queued_image_actions),
+            image_actions_processed=image_action_counts["processed"],
+            image_actions_pending=image_action_counts["pending"],
+            image_actions_skipped=image_action_counts["skipped"],
+            image_actions_failed=image_action_counts["failed"],
             chunks=chunks,
         )
         logger.info(

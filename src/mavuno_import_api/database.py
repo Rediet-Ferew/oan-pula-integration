@@ -10,6 +10,7 @@ from .config import Settings
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SKIPPED_UPDATE_TABLE = "mavuno_import_skipped_updates"
+IMAGE_ACTION_TABLE = "mavuno_import_image_actions"
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,16 @@ class SkippedUpdateRecord:
     id: int
 
 
+@dataclass(frozen=True)
+class ImageActionRecord:
+    id: int
+    partner_id: int | None
+    target_model: str
+    target_key: str | None
+    image_label: str
+    image_payload: dict[str, Any]
+
+
 class MavunoDatabase:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -37,6 +48,7 @@ class MavunoDatabase:
         self.table = _quote_identifier(settings.database_table)
         self.intake_table = _quote_identifier(settings.intake_table)
         self.skipped_update_table = _quote_identifier(SKIPPED_UPDATE_TABLE)
+        self.image_action_table = _quote_identifier(IMAGE_ACTION_TABLE)
 
     def health_check(self) -> None:
         with self._connect() as connection:
@@ -171,6 +183,159 @@ class MavunoDatabase:
                     CREATE INDEX IF NOT EXISTS {SKIPPED_UPDATE_TABLE}_matched_partner_id_idx
                     ON {self.skipped_update_table} (matched_partner_id)
                     """
+                )
+            connection.commit()
+
+    def ensure_image_action_schema(self) -> None:
+        if not self.settings.database_create_tables:
+            return
+
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {self.image_action_table} (
+                        id BIGSERIAL PRIMARY KEY,
+                        batch_reference TEXT,
+                        record_id TEXT,
+                        intake_id BIGINT,
+                        partner_id BIGINT,
+                        target_model TEXT NOT NULL,
+                        target_key TEXT,
+                        image_label TEXT NOT NULL,
+                        filename TEXT,
+                        content_type TEXT,
+                        image_payload JSONB NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'queued',
+                        storage_file_id BIGINT,
+                        error TEXT,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        processed_at TIMESTAMPTZ
+                    )
+                    """
+                )
+                cursor.execute(
+                    f"""
+                    CREATE INDEX IF NOT EXISTS {IMAGE_ACTION_TABLE}_status_idx
+                    ON {self.image_action_table} (status)
+                    """
+                )
+                cursor.execute(
+                    f"""
+                    CREATE INDEX IF NOT EXISTS {IMAGE_ACTION_TABLE}_partner_id_idx
+                    ON {self.image_action_table} (partner_id)
+                    """
+                )
+                cursor.execute(
+                    f"""
+                    CREATE INDEX IF NOT EXISTS {IMAGE_ACTION_TABLE}_record_id_idx
+                    ON {self.image_action_table} (record_id)
+                    """
+                )
+            connection.commit()
+
+    def insert_image_action(
+        self,
+        *,
+        batch_reference: str | None,
+        record_id: str | None,
+        intake_id: int | None,
+        partner_id: int | None,
+        target_model: str,
+        target_key: str | None,
+        image_label: str,
+        image_payload: dict[str, Any],
+        status: str = "queued",
+    ) -> ImageActionRecord:
+        self.ensure_image_action_schema()
+        filename = image_payload.get("filename")
+        content_type = image_payload.get("content_type")
+
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    INSERT INTO {self.image_action_table} (
+                        batch_reference,
+                        record_id,
+                        intake_id,
+                        partner_id,
+                        target_model,
+                        target_key,
+                        image_label,
+                        filename,
+                        content_type,
+                        image_payload,
+                        status
+                    )
+                    VALUES (
+                        %(batch_reference)s,
+                        %(record_id)s,
+                        %(intake_id)s,
+                        %(partner_id)s,
+                        %(target_model)s,
+                        %(target_key)s,
+                        %(image_label)s,
+                        %(filename)s,
+                        %(content_type)s,
+                        %(image_payload)s::jsonb,
+                        %(status)s
+                    )
+                    RETURNING id, partner_id, target_model, target_key, image_label, image_payload
+                    """,
+                    {
+                        "batch_reference": batch_reference,
+                        "record_id": record_id,
+                        "intake_id": intake_id,
+                        "partner_id": partner_id,
+                        "target_model": target_model,
+                        "target_key": target_key,
+                        "image_label": image_label,
+                        "filename": filename,
+                        "content_type": content_type,
+                        "image_payload": json.dumps(image_payload),
+                        "status": status,
+                    },
+                )
+                row = cursor.fetchone()
+            connection.commit()
+
+        return ImageActionRecord(
+            id=row[0],
+            partner_id=row[1],
+            target_model=row[2],
+            target_key=row[3],
+            image_label=row[4],
+            image_payload=row[5],
+        )
+
+    def update_image_action(
+        self,
+        action_id: int,
+        *,
+        status: str,
+        storage_file_id: int | None = None,
+        error: str | None = None,
+    ) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    UPDATE {self.image_action_table}
+                    SET status = %(status)s,
+                        storage_file_id = COALESCE(%(storage_file_id)s, storage_file_id),
+                        error = %(error)s,
+                        updated_at = NOW(),
+                        processed_at = NOW()
+                    WHERE id = %(id)s
+                    """,
+                    {
+                        "id": action_id,
+                        "status": status,
+                        "storage_file_id": storage_file_id,
+                        "error": error,
+                    },
                 )
             connection.commit()
 

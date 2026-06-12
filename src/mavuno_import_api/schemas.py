@@ -106,6 +106,11 @@ class MavunoBatchImportResponse(BaseModel):
     succeeded: int
     skipped: int = 0
     failed: int
+    image_actions_queued: int = 0
+    image_actions_processed: int = 0
+    image_actions_pending: int = 0
+    image_actions_skipped: int = 0
+    image_actions_failed: int = 0
     chunks: list[MavunoChunkImportResult]
 
 
