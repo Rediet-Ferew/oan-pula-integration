@@ -34,6 +34,9 @@ No `.env` file is required for the Docker workflow.
 - `MAVUNO_INTAKE_TABLE`: intake/audit table name, default `mavuno_import_intake`
 - `MAVUNO_IMPORT_WRITE_TARGET`: `staging` by default, or `odoo_direct` to write
   directly to Odoo PostgreSQL tables
+- `MAVUNO_IMPORT_ALLOW_UPDATES`: when `true`, `odoo_direct` updates existing
+  matched partners. When `false`, matched existing partners are not updated; the
+  incoming record is stored in `mavuno_import_skipped_updates`.
 - `MAVUNO_IMAGE_FETCH_ENABLED`: convert image URLs to base64 before mapping, default `true`
 - `MAVUNO_IMAGE_FETCH_TIMEOUT_SECONDS`: image download timeout, default `20`
 - `MAVUNO_IMAGE_FETCH_MAX_BYTES`: maximum image size in bytes, default `10485760`
@@ -186,6 +189,18 @@ enumerator data, locations, and supported many-to-many lookup fields.
 Direct SQL does not execute Odoo ORM business logic. Test this mode only against
 a disposable copy of the Odoo database until the full mapping and update policy
 has been verified.
+
+By default, direct writes update existing partners when one is found by Mavuno
+Farmer ID, Farmer ODK ACK ID, UID, RID, or FAN. To disable updates while still
+capturing incoming matched records, set:
+
+```text
+MAVUNO_IMPORT_ALLOW_UPDATES=false
+```
+
+With updates disabled, newly unmatched farmers can still be created, but matched
+existing farmers are skipped and stored in `mavuno_import_skipped_updates` with
+the raw payload, mapped payload, matched partner, and reason.
 
 ## Run With uv
 

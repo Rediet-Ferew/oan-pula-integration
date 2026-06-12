@@ -9,6 +9,7 @@ from .config import Settings
 
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+SKIPPED_UPDATE_TABLE = "mavuno_import_skipped_updates"
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,11 @@ class IntakeRecord:
     id: int
 
 
+@dataclass(frozen=True)
+class SkippedUpdateRecord:
+    id: int
+
+
 class MavunoDatabase:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -30,6 +36,7 @@ class MavunoDatabase:
             raise RuntimeError("DATABASE_URL or DATABASE_NAME must be set.")
         self.table = _quote_identifier(settings.database_table)
         self.intake_table = _quote_identifier(settings.intake_table)
+        self.skipped_update_table = _quote_identifier(SKIPPED_UPDATE_TABLE)
 
     def health_check(self) -> None:
         with self._connect() as connection:
@@ -128,6 +135,104 @@ class MavunoDatabase:
                     """
                 )
             connection.commit()
+
+    def ensure_skipped_update_schema(self) -> None:
+        if not self.settings.database_create_tables:
+            return
+
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {self.skipped_update_table} (
+                        id BIGSERIAL PRIMARY KEY,
+                        batch_reference TEXT,
+                        import_xmlid TEXT,
+                        record_id TEXT,
+                        write_target TEXT,
+                        matched_partner_id BIGINT,
+                        matched_partner_name TEXT,
+                        raw_payload JSONB NOT NULL,
+                        mapped_payload JSONB NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'skipped_existing_partner',
+                        reason TEXT,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    )
+                    """
+                )
+                cursor.execute(
+                    f"""
+                    CREATE INDEX IF NOT EXISTS {SKIPPED_UPDATE_TABLE}_record_id_idx
+                    ON {self.skipped_update_table} (record_id)
+                    """
+                )
+                cursor.execute(
+                    f"""
+                    CREATE INDEX IF NOT EXISTS {SKIPPED_UPDATE_TABLE}_matched_partner_id_idx
+                    ON {self.skipped_update_table} (matched_partner_id)
+                    """
+                )
+            connection.commit()
+
+    def insert_skipped_update(
+        self,
+        *,
+        batch_reference: str | None,
+        import_xmlid: str | None,
+        record_id: str | None,
+        write_target: str,
+        matched_partner_id: int | None,
+        matched_partner_name: str | None,
+        raw_payload: dict[str, Any],
+        mapped_payload: dict[str, Any],
+        reason: str,
+    ) -> SkippedUpdateRecord:
+        self.ensure_skipped_update_schema()
+
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    INSERT INTO {self.skipped_update_table} (
+                        batch_reference,
+                        import_xmlid,
+                        record_id,
+                        write_target,
+                        matched_partner_id,
+                        matched_partner_name,
+                        raw_payload,
+                        mapped_payload,
+                        reason
+                    )
+                    VALUES (
+                        %(batch_reference)s,
+                        %(import_xmlid)s,
+                        %(record_id)s,
+                        %(write_target)s,
+                        %(matched_partner_id)s,
+                        %(matched_partner_name)s,
+                        %(raw_payload)s::jsonb,
+                        %(mapped_payload)s::jsonb,
+                        %(reason)s
+                    )
+                    RETURNING id
+                    """,
+                    {
+                        "batch_reference": batch_reference,
+                        "import_xmlid": import_xmlid,
+                        "record_id": record_id,
+                        "write_target": write_target,
+                        "matched_partner_id": matched_partner_id,
+                        "matched_partner_name": matched_partner_name,
+                        "raw_payload": json.dumps(raw_payload),
+                        "mapped_payload": json.dumps(mapped_payload),
+                        "reason": reason,
+                    },
+                )
+                row = cursor.fetchone()
+            connection.commit()
+
+        return SkippedUpdateRecord(id=row[0])
 
     def insert_intake_record(
         self,

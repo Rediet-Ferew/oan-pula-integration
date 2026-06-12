@@ -39,6 +39,8 @@ class MavunoStorageInfo(BaseModel):
     database_configured: bool
     auto_create_tables: bool
     default_import_xmlid: str
+    import_write_target: str | None = None
+    import_allow_updates: bool | None = None
 
 
 class MavunoBatchRecord(BaseModel):
@@ -72,10 +74,12 @@ class MavunoBatchImportRequest(BaseModel):
 class MavunoRecordImportResult(BaseModel):
     index: int
     record_id: str | None = None
-    status: Literal["success", "failed"]
+    status: Literal["success", "failed", "skipped"]
     stored_record_id: int | None = None
     partner_id: int | None = None
     partner_name: str | None = None
+    skipped_record_id: int | None = None
+    reason: str | None = None
     error: str | None = None
 
 
@@ -84,6 +88,7 @@ class MavunoChunkImportResult(BaseModel):
     requested: int
     processed: int
     succeeded: int
+    skipped: int = 0
     failed: int
     results: list[MavunoRecordImportResult]
 
@@ -99,6 +104,7 @@ class MavunoBatchImportResponse(BaseModel):
     chunk_count: int
     processed: int
     succeeded: int
+    skipped: int = 0
     failed: int
     chunks: list[MavunoChunkImportResult]
 

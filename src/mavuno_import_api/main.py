@@ -180,6 +180,8 @@ def importer() -> MavunoStorageInfo:
         database_configured=settings.database_configured,
         auto_create_tables=settings.database_create_tables,
         default_import_xmlid=settings.mavuno_import_xmlid,
+        import_write_target=settings.import_write_target,
+        import_allow_updates=settings.import_allow_updates,
     )
 
 
@@ -207,11 +209,13 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
         chunks = []
         processed = 0
         succeeded = 0
+        skipped = 0
         failed = 0
 
         for chunk_index, (start, chunk_records) in enumerate(_chunk_records(payload.records, payload.chunk_size), start=1):
             chunk_results = []
             chunk_succeeded = 0
+            chunk_skipped = 0
             chunk_failed = 0
 
             for offset, record in enumerate(chunk_records):
@@ -241,7 +245,46 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
                     mapped_payload = normalized_record["payload"]
 
                     if direct_database:
-                        imported = direct_database.import_farmer(mapped_payload)
+                        imported = direct_database.import_farmer(
+                            mapped_payload,
+                            allow_updates=settings.import_allow_updates,
+                        )
+                        if imported.skipped:
+                            skipped_record = _database().insert_skipped_update(
+                                batch_reference=payload.batch_reference,
+                                import_xmlid=xmlid,
+                                record_id=record.record_id,
+                                write_target=settings.import_write_target,
+                                matched_partner_id=imported.partner_id,
+                                matched_partner_name=imported.partner_name,
+                                raw_payload=raw_payload,
+                                mapped_payload=mapped_payload,
+                                reason=imported.reason or "Existing partner matched; updates are disabled.",
+                            )
+                            if intake_database and intake_id:
+                                intake_database.update_intake_record(
+                                    intake_id,
+                                    status="skipped",
+                                    enriched_payload=raw_payload,
+                                    mapped_payload=mapped_payload,
+                                    partner_id=imported.partner_id,
+                                    partner_name=imported.partner_name,
+                                    error=imported.reason,
+                                )
+                            chunk_skipped += 1
+                            chunk_results.append(
+                                {
+                                    "index": start + offset,
+                                    "record_id": record.record_id,
+                                    "status": "skipped",
+                                    "partner_id": imported.partner_id,
+                                    "partner_name": imported.partner_name,
+                                    "skipped_record_id": skipped_record.id,
+                                    "reason": imported.reason,
+                                }
+                            )
+                            continue
+
                         if intake_database and intake_id:
                             intake_database.update_intake_record(
                                 intake_id,
@@ -310,8 +353,9 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
 
             chunk_result = {
                 "requested": len(chunk_records),
-                "processed": chunk_succeeded + chunk_failed,
+                "processed": chunk_succeeded + chunk_skipped + chunk_failed,
                 "succeeded": chunk_succeeded,
+                "skipped": chunk_skipped,
                 "failed": chunk_failed,
                 "results": chunk_results,
             }
@@ -322,6 +366,7 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
                     "requested": chunk_result["requested"],
                     "processed": chunk_result["processed"],
                     "succeeded": chunk_result["succeeded"],
+                    "skipped": chunk_result["skipped"],
                     "failed": chunk_result["failed"],
                     "results": chunk_result["results"],
                 }
@@ -329,6 +374,7 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
 
             processed += chunk_result["processed"]
             succeeded += chunk_result["succeeded"]
+            skipped += chunk_result["skipped"]
             failed += chunk_result["failed"]
 
             if payload.stop_on_error and chunk_result["failed"]:
@@ -344,6 +390,7 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
             chunk_count=len(chunks),
             processed=processed,
             succeeded=succeeded,
+            skipped=skipped,
             failed=failed,
             chunks=chunks,
         )

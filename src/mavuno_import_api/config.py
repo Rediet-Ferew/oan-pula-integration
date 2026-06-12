@@ -27,6 +27,7 @@ class Settings:
     api_key: str
     auth_required: bool
     import_write_target: str
+    import_allow_updates: bool
     image_fetch_enabled: bool
     image_fetch_timeout_seconds: int
     image_fetch_max_bytes: int
@@ -72,6 +73,7 @@ def get_settings() -> Settings:
         api_key=os.getenv("MAVUNO_API_KEY", "").strip(),
         auth_required=_env_bool("MAVUNO_AUTH_REQUIRED", False),
         import_write_target=os.getenv("MAVUNO_IMPORT_WRITE_TARGET", "staging").strip().lower(),
+        import_allow_updates=_env_bool("MAVUNO_IMPORT_ALLOW_UPDATES", True),
         image_fetch_enabled=_env_bool("MAVUNO_IMAGE_FETCH_ENABLED", True),
         image_fetch_timeout_seconds=_env_int("MAVUNO_IMAGE_FETCH_TIMEOUT_SECONDS", 20),
         image_fetch_max_bytes=_env_int("MAVUNO_IMAGE_FETCH_MAX_BYTES", 10 * 1024 * 1024),

@@ -80,6 +80,71 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
 
         self.assertEqual(cursor.queries[0][1], ("Mavuno Farmer ID", "ET-a043bae1603803a8-1"))
 
+    def test_direct_import_can_skip_existing_partner_updates(self):
+        class _Connection:
+            def __init__(self):
+                self.cursor_instance = _Cursor()
+                self.committed = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def cursor(self):
+                return self.cursor_instance
+
+            def commit(self):
+                self.committed = True
+
+            def rollback(self):
+                pass
+
+        class _Cursor:
+            def __init__(self):
+                self.query = ""
+                self.params = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def execute(self, query, params=None):
+                self.query = query
+                self.params = params
+
+            def fetchone(self):
+                if "FROM g2p_reg_id" in self.query:
+                    return (63,)
+                if "FROM res_partner" in self.query:
+                    return ("LINK PATH FARMER",)
+                return None
+
+        from mavuno_import_api.odoo_direct_db import OdooDirectDatabase
+
+        database = OdooDirectDatabase.__new__(OdooDirectDatabase)
+        database.settings = None
+        connection = _Connection()
+        database._connect = lambda: connection
+
+        result = database.import_farmer(
+            {
+                "given_name": "LINK",
+                "family_name": "PATH",
+                "odk_reference_id": "ET-existing",
+            },
+            allow_updates=False,
+        )
+
+        self.assertTrue(connection.committed)
+        self.assertTrue(result.skipped)
+        self.assertFalse(result.created)
+        self.assertEqual(result.partner_id, 63)
+        self.assertEqual(result.partner_name, "LINK PATH FARMER")
+
     def test_update_partner_skips_empty_incoming_values(self):
         cursor = _FakeCursor()
         writer = _Writer(cursor)

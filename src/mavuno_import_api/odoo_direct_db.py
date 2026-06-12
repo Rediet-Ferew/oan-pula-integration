@@ -22,9 +22,11 @@ IMPORT_SOURCE_CODE = "pula"
 
 @dataclass(frozen=True)
 class DirectImportResult:
-    partner_id: int
+    partner_id: int | None
     partner_name: str | None
     created: bool
+    skipped: bool = False
+    reason: str | None = None
 
 
 class OdooDirectDatabase:
@@ -33,7 +35,7 @@ class OdooDirectDatabase:
         if not settings.database_configured:
             raise RuntimeError("DATABASE_URL or DATABASE_NAME must be set.")
 
-    def import_farmer(self, payload: dict[str, Any]) -> DirectImportResult:
+    def import_farmer(self, payload: dict[str, Any], *, allow_updates: bool = True) -> DirectImportResult:
         _validate_farmer_payload(payload)
         with self._connect() as connection:
             try:
@@ -43,6 +45,17 @@ class OdooDirectDatabase:
                     created = partner_id is None
                     if partner_id is None:
                         partner_id = helper.create_partner(payload)
+                    elif not allow_updates:
+                        cursor.execute("SELECT name FROM res_partner WHERE id = %s", (partner_id,))
+                        row = cursor.fetchone()
+                        connection.commit()
+                        return DirectImportResult(
+                            partner_id=partner_id,
+                            partner_name=row[0] if row else None,
+                            created=False,
+                            skipped=True,
+                            reason="Existing partner matched; updates are disabled by MAVUNO_IMPORT_ALLOW_UPDATES=false.",
+                        )
                     else:
                         helper.update_partner(partner_id, payload)
 
