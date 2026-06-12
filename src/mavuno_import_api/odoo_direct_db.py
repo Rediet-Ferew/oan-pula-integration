@@ -304,8 +304,7 @@ class _Writer:
         coordinates = (payload.get("farmer_location") or {}).get("coordinates") or []
         longitude = coordinates[0] if len(coordinates) >= 2 else None
         latitude = coordinates[1] if len(coordinates) >= 2 else None
-        birthdate_ec = _clean_text(payload.get("birthdate_ec") or payload.get("birthdate"))
-        birthdate = _ethiopian_to_gregorian(birthdate_ec) or _birthdate_from_age(payload.get("age"))
+        birthdate, birthdate_ec = _birthdate_values(payload)
         name = _clean_text(payload.get("name")) or _compose_name(payload)
         now = datetime.utcnow()
 
@@ -1099,11 +1098,45 @@ def _ethiopian_to_gregorian(value: Any) -> date | None:
     return new_year + timedelta(days=(month - 1) * 30 + day - 1)
 
 
+def _gregorian_to_ethiopian(value: Any) -> str | None:
+    gregorian_date = value if isinstance(value, date) else _parse_date(value)
+    if not gregorian_date:
+        return None
+
+    for year in range(gregorian_date.year - 8, gregorian_date.year - 5):
+        start = _ethiopian_new_year(year)
+        next_start = _ethiopian_new_year(year + 1)
+        if start <= gregorian_date < next_start:
+            offset = (gregorian_date - start).days
+            month = offset // 30 + 1
+            day = offset % 30 + 1
+            return f"{year:04d}-{month:02d}-{day:02d}"
+    return None
+
+
+def _ethiopian_new_year(year: int) -> date:
+    return date(year + 7, 9, 12 if year % 4 == 0 else 11)
+
+
 def _birthdate_from_age(age: Any) -> date | None:
     age_int = _to_int(age)
     if age_int is None:
         return None
     return date(datetime.utcnow().year - age_int, 9, 1)
+
+
+def _birthdate_values(payload: dict[str, Any]) -> tuple[date | None, str | None]:
+    birthdate = _parse_date(payload.get("birthdate"))
+    birthdate_ec = _clean_text(payload.get("birthdate_ec"))
+
+    if birthdate is None and birthdate_ec:
+        birthdate = _ethiopian_to_gregorian(birthdate_ec)
+    if birthdate is None:
+        birthdate = _birthdate_from_age(payload.get("age"))
+    if not birthdate_ec and birthdate:
+        birthdate_ec = _gregorian_to_ethiopian(birthdate)
+
+    return birthdate, birthdate_ec
 
 
 def _split_codes(value: Any) -> list[str]:

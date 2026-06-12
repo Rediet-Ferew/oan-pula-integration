@@ -1,5 +1,5 @@
 import unittest
-from datetime import date
+from datetime import date, datetime
 
 from mavuno_import_api.odoo_direct_db import (
     IMPORT_SOURCE_CODE,
@@ -8,6 +8,7 @@ from mavuno_import_api.odoo_direct_db import (
     _clean_base64,
     _format_uid,
     _ethiopian_to_gregorian,
+    _gregorian_to_ethiopian,
     _is_finalized_farmer_odk_ack_id,
     _land_certificate_payload,
     _land_certificate_value,
@@ -60,6 +61,35 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         self.assertEqual(values["registration_date"], date.today())
         self.assertEqual(values["birthdate_ec"], "1987-10-11")
         self.assertEqual(values["birthdate"], date(1995, 6, 18))
+
+    def test_partner_values_convert_gregorian_birthdate_to_ethiopian(self):
+        writer = _Writer(_FakeCursor())
+
+        values = writer._partner_values(
+            {
+                "given_name": "HANA",
+                "family_name": "MILLION",
+                "birthdate": "1996-09-01",
+            }
+        )
+
+        self.assertEqual(values["birthdate"], date(1996, 9, 1))
+        self.assertEqual(values["birthdate_ec"], "1988-12-26")
+
+    def test_partner_values_calculate_both_birthdates_from_age(self):
+        writer = _Writer(_FakeCursor())
+
+        values = writer._partner_values(
+            {
+                "given_name": "HANA",
+                "family_name": "MILLION",
+                "age": 46,
+            }
+        )
+
+        expected_birthdate = date(datetime.utcnow().year - 46, 9, 1)
+        self.assertEqual(values["birthdate"], expected_birthdate)
+        self.assertEqual(values["birthdate_ec"], _gregorian_to_ethiopian(expected_birthdate))
 
     def test_update_partner_writes_current_registration_date(self):
         cursor = _FakeCursor()
@@ -401,6 +431,11 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         self.assertEqual(_ethiopian_to_gregorian("2016-01-01"), date(2023, 9, 12))
         self.assertEqual(_ethiopian_to_gregorian("2017-01-01"), date(2024, 9, 11))
         self.assertIsNone(_ethiopian_to_gregorian("2016-13-06"))
+
+    def test_gregorian_birthdate_is_converted_to_ethiopian(self):
+        self.assertEqual(_gregorian_to_ethiopian("1996-09-01"), "1988-12-26")
+        self.assertEqual(_gregorian_to_ethiopian(date(2023, 9, 12)), "2016-01-01")
+        self.assertIsNone(_gregorian_to_ethiopian("not-a-date"))
 
     def test_format_uid_adds_required_spacing(self):
         self.assertEqual(_format_uid("161849593103"), "1618 4959 3103")

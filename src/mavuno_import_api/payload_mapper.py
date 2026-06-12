@@ -105,7 +105,7 @@ def _map_farmer(farmer: dict[str, Any], is_member: bool) -> dict[str, Any]:
         "family_name_other": other.get("family"),
         "gf_name_other": other.get("grandfather"),
         "gender": demographics.get("gender"),
-        "birthdate_ec": demographics.get("birthdate"),
+        "birthdate": demographics.get("birthdate"),
         "age": demographics.get("age"),
         "has_personal_phone": to_yes_no(contact.get("has_personal_phone")),
         "phone_ids": _map_phones(contact.get("phones") or []),
