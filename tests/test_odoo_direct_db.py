@@ -25,9 +25,10 @@ from mavuno_import_api.odoo_direct_db import (
 
 
 class _FakeCursor:
-    def __init__(self, rowcount=0):
+    def __init__(self, rowcount=0, missing_lookup_values=None):
         self.queries = []
         self.rowcount = rowcount
+        self.missing_lookup_values = set(missing_lookup_values or [])
 
     def execute(self, query, params=None):
         self.query = query
@@ -39,7 +40,22 @@ class _FakeCursor:
             return (1,)
         if "FROM g2p_id_type" in self.query:
             return (self.params[0],)
+        if "WHERE lower(code) = lower(%s)" in self.query:
+            if self.params and self.params[0] in self.missing_lookup_values:
+                return None
+            return (1,)
         return None
+
+
+def _location_payload(**overrides):
+    payload = {
+        "region": "Oromia",
+        "zone": "Jimma",
+        "woreda": "Mana",
+        "kebele": "Kela Guda",
+    }
+    payload.update(overrides)
+    return payload
 
 
 class OdooDirectDatabaseMappingTests(unittest.TestCase):
@@ -50,11 +66,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         writer = _Writer(_FakeCursor())
 
         values = writer._partner_values(
-            {
-                "given_name": "HANA",
-                "family_name": "MILLION",
-                "birthdate_ec": "1987-10-11",
-            }
+            _location_payload(given_name="HANA", family_name="MILLION", birthdate_ec="1987-10-11")
         )
 
         self.assertEqual(values["state"], "draft")
@@ -66,11 +78,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         writer = _Writer(_FakeCursor())
 
         values = writer._partner_values(
-            {
-                "given_name": "HANA",
-                "family_name": "MILLION",
-                "birthdate": "1996-09-01",
-            }
+            _location_payload(given_name="HANA", family_name="MILLION", birthdate="1996-09-01")
         )
 
         self.assertEqual(values["birthdate"], date(1996, 9, 1))
@@ -80,11 +88,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         writer = _Writer(_FakeCursor())
 
         values = writer._partner_values(
-            {
-                "given_name": "HANA",
-                "family_name": "MILLION",
-                "age": 46,
-            }
+            _location_payload(given_name="HANA", family_name="MILLION", age=46)
         )
 
         expected_birthdate = date(datetime.utcnow().year - 46, 9, 1)
@@ -95,10 +99,22 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         cursor = _FakeCursor()
         writer = _Writer(cursor)
 
-        writer.update_partner(10, {"given_name": "HANA", "family_name": "MILLION"})
+        writer.update_partner(10, _location_payload(given_name="HANA", family_name="MILLION"))
 
         self.assertIn("registration_date = %s", cursor.query)
         self.assertIn(date.today(), cursor.params)
+
+    def test_partner_values_requires_location_values(self):
+        writer = _Writer(_FakeCursor())
+
+        with self.assertRaisesRegex(ValueError, "Missing required location value: region"):
+            writer._partner_values(_location_payload(region=""))
+
+    def test_partner_values_rejects_unmatched_location_values(self):
+        writer = _Writer(_FakeCursor(missing_lookup_values={"Unknown Region"}))
+
+        with self.assertRaisesRegex(ValueError, "Location match not found for region: Unknown Region"):
+            writer._partner_values(_location_payload(region="Unknown Region"))
 
     def test_find_existing_partner_checks_mavuno_farmer_id_first(self):
         cursor = _FakeCursor()
@@ -383,12 +399,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
 
         writer.update_partner(
             10,
-            {
-                "given_name": "",
-                "family_name": "MILLION",
-                "gf_name_eng": None,
-                "phone_ids": [],
-            },
+            _location_payload(given_name="", family_name="MILLION", gf_name_eng=None, phone_ids=[]),
         )
 
         self.assertNotIn("given_name = %s", cursor.query)
@@ -548,15 +559,14 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
 
         self.assertEqual(payload["uid"], "1618 4959 3103")
 
-    def test_validate_farmer_payload_requires_phone_type(self):
-        with self.assertRaises(ValueError):
-            _validate_farmer_payload(
-                {
-                    "given_name": "LINDA",
-                    "family_name": "JACKSON",
-                    "phone_ids": [{"phone_no": "251941316475"}],
-                }
-            )
+    def test_validate_farmer_payload_does_not_reject_missing_phone_type(self):
+        payload = {
+            "given_name": "LINDA",
+            "family_name": "JACKSON",
+            "phone_ids": [{"phone_no": "251941316475"}],
+        }
+
+        _validate_farmer_payload(payload)
 
 
 if __name__ == "__main__":

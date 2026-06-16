@@ -347,10 +347,10 @@ class _Writer:
             "number_of_children_in_family": _to_int(payload.get("number_of_children_in_family")),
             "number_of_males_in_family": _to_int(payload.get("number_of_males_in_family")),
             "number_of_females_in_family": _to_int(payload.get("number_of_females_in_family")),
-            "region": self._resolve_lookup("g2p_region", payload.get("region")),
-            "zone": self._resolve_lookup("g2p_zone", payload.get("zone")),
-            "woreda": self._resolve_lookup("g2p_woreda", payload.get("woreda")),
-            "kebele": self._resolve_lookup("g2p_kebele", payload.get("kebele")),
+            "region": self._resolve_required_location("g2p_region", "region", payload.get("region")),
+            "zone": self._resolve_required_location("g2p_zone", "zone", payload.get("zone")),
+            "woreda": self._resolve_required_location("g2p_woreda", "woreda", payload.get("woreda")),
+            "kebele": self._resolve_required_location("g2p_kebele", "kebele", payload.get("kebele")),
             "\"primary_Language\"": self._resolve_lookup("g2p_lang", payload.get("primary_Language")),
             "rec_import_source": self._resolve_import_source(IMPORT_SOURCE_CODE),
             "primary_cooperatives": self._resolve_lookup("g2p_primary_cooperative", payload.get("primary_cooperatives")),
@@ -785,6 +785,15 @@ class _Writer:
             raise ValueError(f"Could not resolve {table} lookup value: {value}")
         return None
 
+    def _resolve_required_location(self, table: str, field_name: str, value: Any) -> int:
+        value = _clean_text(value)
+        if not value:
+            raise ValueError(f"Missing required location value: {field_name}")
+        lookup_id = self._resolve_lookup(table, value)
+        if lookup_id is None:
+            raise ValueError(f"Location match not found for {field_name}: {value}")
+        return lookup_id
+
     def _resolve_import_source(self, code: str) -> int | None:
         self.cursor.execute(
             """
@@ -854,20 +863,11 @@ class _Writer:
 
 
 def _validate_farmer_payload(payload: dict[str, Any]) -> None:
-    if not _clean_text(payload.get("given_name")) or not _clean_text(payload.get("family_name")):
-        raise ValueError("Farmer payload must include given_name and family_name.")
     uid = payload.get("uid")
-    rid = payload.get("rid")
     if uid and not _UID_RE.match(str(uid)):
         formatted = _format_uid(uid)
-        if not formatted:
-            raise ValueError(f"UID must match 0000 0000 0000: {uid}")
-        payload["uid"] = formatted
-    if rid and not _RID_RE.match(str(rid)):
-        raise ValueError(f"RID must be exactly 29 digits: {rid}")
-    for phone in payload.get("phone_ids") or []:
-        if phone.get("phone_no") and not phone.get("phone_type"):
-            raise ValueError("Every phone row must include phone_type.")
+        if formatted:
+            payload["uid"] = formatted
 
 
 def _clean_text(value: Any) -> str | None:
