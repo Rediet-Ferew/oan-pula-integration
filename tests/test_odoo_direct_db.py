@@ -559,14 +559,15 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
 
         self.assertEqual(payload["uid"], "1618 4959 3103")
 
-    def test_validate_farmer_payload_does_not_reject_missing_phone_type(self):
-        payload = {
-            "given_name": "LINDA",
-            "family_name": "JACKSON",
-            "phone_ids": [{"phone_no": "251941316475"}],
-        }
-
-        _validate_farmer_payload(payload)
+    def test_validate_farmer_payload_requires_phone_type(self):
+        with self.assertRaises(ValueError):
+            _validate_farmer_payload(
+                {
+                    "given_name": "LINDA",
+                    "family_name": "JACKSON",
+                    "phone_ids": [{"phone_no": "251941316475"}],
+                }
+            )
 
 
 if __name__ == "__main__":

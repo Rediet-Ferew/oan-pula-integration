@@ -863,11 +863,20 @@ class _Writer:
 
 
 def _validate_farmer_payload(payload: dict[str, Any]) -> None:
+    if not _clean_text(payload.get("given_name")) or not _clean_text(payload.get("family_name")):
+        raise ValueError("Farmer payload must include given_name and family_name.")
     uid = payload.get("uid")
+    rid = payload.get("rid")
     if uid and not _UID_RE.match(str(uid)):
         formatted = _format_uid(uid)
-        if formatted:
-            payload["uid"] = formatted
+        if not formatted:
+            raise ValueError(f"UID must match 0000 0000 0000: {uid}")
+        payload["uid"] = formatted
+    if rid and not _RID_RE.match(str(rid)):
+        raise ValueError(f"RID must be exactly 29 digits: {rid}")
+    for phone in payload.get("phone_ids") or []:
+        if phone.get("phone_no") and not phone.get("phone_type"):
+            raise ValueError("Every phone row must include phone_type.")
 
 
 def _clean_text(value: Any) -> str | None:
