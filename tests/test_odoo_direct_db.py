@@ -146,7 +146,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         self.assertNotIn("Farmer ODK ACK ID", queried_types)
         self.assertIn("UID", queried_types)
 
-    def test_find_existing_partner_uses_farmer_odk_ack_id_for_odk_source(self):
+    def test_find_existing_partner_does_not_use_farmer_odk_ack_id_for_odk_source(self):
         cursor = _FakeCursor()
         writer = _Writer(cursor)
 
@@ -159,7 +159,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         )
 
         queried_types = [params[0] for _, params in cursor.queries]
-        self.assertIn("Farmer ODK ACK ID", queried_types)
+        self.assertNotIn("Farmer ODK ACK ID", queried_types)
 
     def test_upsert_ids_does_not_write_farmer_odk_ack_id_for_mavuno_source(self):
         cursor = _FakeCursor()
@@ -180,7 +180,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         inserted_types = [params[1] for _, params in cursor.queries if params and len(params) > 1]
         self.assertNotIn("Farmer ODK ACK ID", inserted_types)
 
-    def test_upsert_ids_writes_farmer_odk_ack_id_for_odk_source(self):
+    def test_upsert_ids_does_not_write_farmer_odk_ack_id_for_odk_source(self):
         cursor = _FakeCursor()
         writer = _Writer(cursor)
 
@@ -193,7 +193,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         )
 
         inserted_types = [params[1] for _, params in cursor.queries if params and len(params) > 1]
-        self.assertIn("Farmer ODK ACK ID", inserted_types)
+        self.assertNotIn("Farmer ODK ACK ID", inserted_types)
 
     def test_direct_import_can_skip_existing_partner_updates(self):
         class _Connection:
@@ -251,6 +251,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
             {
                 "given_name": "LINK",
                 "family_name": "PATH",
+                "uid": "1618 4959 3103",
                 "odk_reference_id": "ET-existing",
                 "mavuno_source_metadata": {"sync_source": "odk"},
             },
@@ -262,67 +263,6 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         self.assertFalse(result.created)
         self.assertEqual(result.partner_id, 63)
         self.assertEqual(result.partner_name, "LINK PATH FARMER")
-
-    def test_direct_import_skips_incoming_finalized_farmer_odk_ack_id(self):
-        class _Connection:
-            def __init__(self):
-                self.cursor_instance = _Cursor()
-                self.committed = False
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, traceback):
-                return False
-
-            def cursor(self):
-                return self.cursor_instance
-
-            def commit(self):
-                self.committed = True
-
-            def rollback(self):
-                pass
-
-        class _Cursor:
-            def __init__(self):
-                self.query = ""
-                self.queries = []
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, traceback):
-                return False
-
-            def execute(self, query, params=None):
-                self.query = query
-                self.queries.append(query)
-
-            def fetchone(self):
-                return None
-
-        from mavuno_import_api.odoo_direct_db import OdooDirectDatabase
-
-        database = OdooDirectDatabase.__new__(OdooDirectDatabase)
-        database.settings = None
-        connection = _Connection()
-        database._connect = lambda: connection
-
-        result = database.import_farmer(
-            {
-                "given_name": "ACK",
-                "family_name": "FINALIZED",
-                "odk_reference_id": "DBW-9931-6384-2025-0710-173412",
-                "mavuno_source_metadata": {"sync_source": "odk"},
-            },
-            allow_updates=True,
-        )
-
-        self.assertTrue(connection.committed)
-        self.assertTrue(result.skipped)
-        self.assertIsNone(result.partner_id)
-        self.assertFalse(any("INSERT INTO res_partner" in query for query in connection.cursor_instance.queries))
 
     def test_direct_import_skips_existing_partner_with_finalized_farmer_odk_ack_id(self):
         class _Connection:

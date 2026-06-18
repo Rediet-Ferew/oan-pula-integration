@@ -57,8 +57,6 @@ class OdooDirectDatabase:
                     finalized_ack_id = (
                         helper.finalized_farmer_odk_ack_id(partner_id)
                         if partner_id is not None
-                        else _clean_text(payload.get("odk_reference_id"))
-                        if _should_use_farmer_odk_ack_id(payload)
                         else None
                     )
                     if _is_finalized_farmer_odk_ack_id(finalized_ack_id):
@@ -226,8 +224,6 @@ class _Writer:
             ("RID", payload.get("rid")),
             ("FAN", payload.get("fan")),
         ]
-        if _should_use_farmer_odk_ack_id(payload):
-            candidates.insert(1, ("Farmer ODK ACK ID", payload.get("odk_reference_id")))
         for id_type, value in candidates:
             if not value:
                 continue
@@ -378,8 +374,6 @@ class _Writer:
             ("RID", payload.get("rid")),
             ("FAN", payload.get("fan")),
         ]
-        if _should_use_farmer_odk_ack_id(payload):
-            ids.insert(0, ("Farmer ODK ACK ID", payload.get("odk_reference_id")))
         for type_name, value in ids:
             if not value:
                 continue
