@@ -11,6 +11,7 @@ from .config import Settings
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SKIPPED_UPDATE_TABLE = "mavuno_import_skipped_updates"
 IMAGE_ACTION_TABLE = "mavuno_import_image_actions"
+IMAGE_ACTION_SCHEMA_LOCK_KEY = 778420901
 
 
 @dataclass(frozen=True)
@@ -192,6 +193,7 @@ class MavunoDatabase:
 
         with self._connect() as connection:
             with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(%s)", (IMAGE_ACTION_SCHEMA_LOCK_KEY,))
                 cursor.execute(
                     f"""
                     CREATE TABLE IF NOT EXISTS {self.image_action_table} (

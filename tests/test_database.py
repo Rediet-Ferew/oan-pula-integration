@@ -1,6 +1,47 @@
 import unittest
+from types import SimpleNamespace
 
-from mavuno_import_api.database import _extract_columns, _quote_identifier
+from mavuno_import_api.database import IMAGE_ACTION_SCHEMA_LOCK_KEY, MavunoDatabase, _extract_columns, _quote_identifier
+
+
+class _FakeCursor:
+    def __init__(self):
+        self.queries = []
+
+    def execute(self, query, params=None):
+        self.queries.append((query, params))
+
+
+class _FakeConnection:
+    def __init__(self):
+        self.cursor_instance = _FakeCursor()
+        self.committed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        return False
+
+    def cursor(self):
+        return self.cursor_instance
+
+    def commit(self):
+        self.committed = True
+
+
+class _FakeCursorContext(_FakeCursor):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        return False
+
+
+class _FakeConnectionContext(_FakeConnection):
+    def __init__(self):
+        self.cursor_instance = _FakeCursorContext()
+        self.committed = False
 
 
 class DatabaseMappingTests(unittest.TestCase):
@@ -35,6 +76,26 @@ class DatabaseMappingTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             _quote_identifier("mavuno_import_records; drop table res_partner")
+
+    def test_image_action_schema_uses_advisory_lock_before_ddl(self):
+        settings = SimpleNamespace(
+            database_configured=True,
+            database_table="mavuno_import_records",
+            intake_table="mavuno_import_intake",
+            database_create_tables=True,
+        )
+        database = MavunoDatabase(settings)
+        connection = _FakeConnectionContext()
+        database._connect = lambda: connection
+
+        database.ensure_image_action_schema()
+
+        self.assertEqual(
+            connection.cursor_instance.queries[0],
+            ("SELECT pg_advisory_xact_lock(%s)", (IMAGE_ACTION_SCHEMA_LOCK_KEY,)),
+        )
+        self.assertIn("CREATE TABLE IF NOT EXISTS", connection.cursor_instance.queries[1][0])
+        self.assertTrue(connection.committed)
 
 
 if __name__ == "__main__":
