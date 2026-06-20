@@ -32,6 +32,9 @@ class Settings:
     import_max_retries: int
     import_retry_backoff_seconds: int
     import_retry_backoff_max_seconds: int
+    cleanup_enabled: bool
+    cleanup_retention_days: int
+    cleanup_limit: int
     async_import_enabled: bool
     celery_broker_url: str
     celery_result_backend: str
@@ -101,6 +104,9 @@ def get_settings() -> Settings:
         import_max_retries=_env_int("MAVUNO_IMPORT_MAX_RETRIES", 3),
         import_retry_backoff_seconds=_env_int("MAVUNO_IMPORT_RETRY_BACKOFF_SECONDS", 30),
         import_retry_backoff_max_seconds=_env_int("MAVUNO_IMPORT_RETRY_BACKOFF_MAX_SECONDS", 300),
+        cleanup_enabled=_env_bool("MAVUNO_CLEANUP_ENABLED", False),
+        cleanup_retention_days=_env_int("MAVUNO_CLEANUP_RETENTION_DAYS", 7),
+        cleanup_limit=_env_int("MAVUNO_CLEANUP_LIMIT", 500),
         async_import_enabled=_env_bool("MAVUNO_ASYNC_IMPORT_ENABLED", False),
         celery_broker_url=os.getenv("CELERY_BROKER_URL", "redis://redis:6379/0"),
         celery_result_backend=os.getenv("CELERY_RESULT_BACKEND", "redis://redis:6379/1"),

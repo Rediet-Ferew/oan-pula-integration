@@ -6,6 +6,7 @@ from mavuno_import_api.retry_policy import is_retryable_error, retry_delay_secon
 class RetryPolicyTests(unittest.TestCase):
     def test_classifies_transient_network_errors_as_retryable(self):
         self.assertTrue(is_retryable_error("<urlopen error [Errno 104] Connection reset by peer>"))
+        self.assertTrue(is_retryable_error("<urlopen error [Errno 99] Cannot assign requested address>"))
         self.assertTrue(is_retryable_error("HTTP Error 503: Service Unavailable"))
         self.assertTrue(is_retryable_error("Temporary failure in name resolution"))
 

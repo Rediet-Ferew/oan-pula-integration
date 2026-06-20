@@ -80,6 +80,68 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
 
         psycopg.connect.assert_called_once_with("postgresql://odoo-db")
 
+    def test_existing_land_certificate_land_ids_uses_matched_partner(self):
+        class _Connection:
+            def __init__(self):
+                self.cursor_instance = _Cursor()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def cursor(self):
+                return self.cursor_instance
+
+        class _Cursor:
+            def __init__(self):
+                self.query = ""
+                self.params = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def execute(self, query, params=None):
+                self.query = query
+                self.params = params
+
+            def fetchone(self):
+                if "FROM g2p_reg_id reg" in self.query:
+                    return (63,)
+                return None
+
+            def fetchall(self):
+                if "FROM g2p_land_information" in self.query:
+                    return [("LAND-1",)]
+                return []
+
+        from mavuno_import_api.odoo_direct_db import OdooDirectDatabase
+
+        database = OdooDirectDatabase.__new__(OdooDirectDatabase)
+        database.settings = None
+        connection = _Connection()
+        database._connect = lambda: connection
+
+        existing = database.existing_land_certificate_land_ids(
+            {
+                "given_name": "LINK",
+                "family_name": "PATH",
+                "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
+                "mavuno_source_metadata": {"farm_id": "ET-existing-farm"},
+                "land_information_ids": [
+                    {"land_id": "LAND-1"},
+                    {"land_id": "LAND-2"},
+                ],
+            }
+        )
+
+        self.assertEqual(existing, {"LAND-1"})
+        self.assertEqual(connection.cursor_instance.params, (63, ["LAND-1", "LAND-2"]))
+
     def test_partner_values_apply_partner_defaults(self):
         writer = _Writer(_FakeCursor())
 

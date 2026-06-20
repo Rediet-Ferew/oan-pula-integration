@@ -3,13 +3,16 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+import logging
 
 from .config import Settings, get_settings
 from .database import ImageActionRecord, MavunoDatabase
-from .image_payload import enrich_payload_images
+from .image_payload import enrich_payload_images, remove_existing_land_certificate_images
 from .odoo_direct_db import OdooDirectDatabase, _land_certificate_payload
 from .payload_mapper import normalize_batch_record
 from .retry_policy import is_retryable_error, retry_delay_seconds
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,15 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
     raw_payload = raw_record.get("payload") or intake.raw_payload or {}
 
     try:
+        direct_database = OdooDirectDatabase(settings) if settings.import_write_target == "odoo_direct" else None
+        if direct_database:
+            existing_certificate_land_ids = direct_database.existing_land_certificate_land_ids(
+                normalize_batch_record(raw_record)["payload"]
+            )
+            if existing_certificate_land_ids:
+                raw_payload = remove_existing_land_certificate_images(raw_payload, existing_certificate_land_ids)
+                raw_record["payload"] = raw_payload
+
         if settings.image_fetch_enabled:
             raw_payload = enrich_payload_images(
                 raw_payload,
@@ -61,7 +73,6 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
         mapped_payload = normalized_record["payload"]
 
         if settings.import_write_target == "odoo_direct":
-            direct_database = OdooDirectDatabase(settings)
             imported = direct_database.import_farmer(
                 mapped_payload,
                 allow_updates=settings.import_allow_updates,
@@ -88,6 +99,7 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
                     error=imported.reason,
                     clear_retry_state=True,
                 )
+                _cleanup_if_enabled(database, settings)
                 return ProcessRecordResult(
                     intake_id=intake_id,
                     record_id=intake.record_id,
@@ -120,6 +132,7 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
                 partner_name=imported.partner_name,
                 clear_retry_state=True,
             )
+            _cleanup_if_enabled(database, settings)
             return ProcessRecordResult(
                 intake_id=intake_id,
                 record_id=intake.record_id,
@@ -150,6 +163,7 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
                 partner_name=stored.full_name,
                 clear_retry_state=True,
             )
+            _cleanup_if_enabled(database, settings)
             return ProcessRecordResult(
                 intake_id=intake_id,
                 record_id=intake.record_id,
@@ -193,6 +207,7 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
             retryable=retryable,
             next_retry_at=None,
         )
+        _cleanup_if_enabled(database, settings)
         return ProcessRecordResult(
             intake_id=intake_id,
             record_id=intake.record_id,
@@ -201,6 +216,19 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
             retryable=retryable,
             retry_count=intake.retry_count,
         )
+
+
+def _cleanup_if_enabled(database: MavunoDatabase, settings: Settings) -> None:
+    if not settings.cleanup_enabled:
+        return
+    try:
+        counts = database.cleanup_processed_payloads(
+            retention_days=settings.cleanup_retention_days,
+            limit=settings.cleanup_limit,
+        )
+        logger.info("Mavuno import cleanup completed: %s", counts)
+    except Exception:
+        logger.warning("Mavuno import cleanup failed.", exc_info=True)
 
 
 def _image_has_content(image: dict[str, Any]) -> bool:

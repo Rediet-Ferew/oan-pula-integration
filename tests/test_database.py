@@ -7,6 +7,7 @@ from mavuno_import_api.database import IMAGE_ACTION_SCHEMA_LOCK_KEY, MavunoDatab
 class _FakeCursor:
     def __init__(self):
         self.queries = []
+        self.rowcount = 7
 
     def execute(self, query, params=None):
         self.queries.append((query, params))
@@ -115,6 +116,31 @@ class DatabaseMappingTests(unittest.TestCase):
         self.assertIn("ADD COLUMN IF NOT EXISTS retryable", queries)
         self.assertIn("ADD COLUMN IF NOT EXISTS last_retry_at", queries)
         self.assertIn("ADD COLUMN IF NOT EXISTS next_retry_at", queries)
+        self.assertTrue(connection.committed)
+
+    def test_cleanup_processed_payloads_compacts_heavy_json_columns(self):
+        settings = SimpleNamespace(
+            database_configured=True,
+            database_table="mavuno_import_records",
+            intake_table="mavuno_import_intake",
+            database_create_tables=True,
+        )
+        database = MavunoDatabase(settings)
+        connection = _FakeConnectionContext()
+        database._connect = lambda: connection
+
+        counts = database.cleanup_processed_payloads(retention_days=0, limit=25)
+
+        queries = "\n".join(query for query, _params in connection.cursor_instance.queries)
+        self.assertEqual(counts["intake"], 7)
+        self.assertEqual(counts["records"], 7)
+        self.assertEqual(counts["image_actions"], 7)
+        self.assertEqual(counts["skipped_updates"], 7)
+        self.assertIn("raw_record = jsonb_build_object", queries)
+        self.assertIn("enriched_payload = NULL", queries)
+        self.assertIn("action.status IN ('success', 'skipped', 'failed')", queries)
+        self.assertIn("NOT (action.image_payload ? '_cleanup')", queries)
+        self.assertIn("raw_payload = jsonb_build_object", queries)
         self.assertTrue(connection.committed)
 
 

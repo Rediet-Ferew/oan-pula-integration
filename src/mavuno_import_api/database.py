@@ -595,6 +595,164 @@ class MavunoDatabase:
                 )
             connection.commit()
 
+    def cleanup_processed_payloads(self, *, retention_days: int, limit: int) -> dict[str, int]:
+        self.ensure_intake_schema()
+        self.ensure_image_action_schema()
+        self.ensure_schema()
+        self.ensure_skipped_update_schema()
+
+        retention_days = max(0, retention_days)
+        limit = max(1, limit)
+        counts = {
+            "intake": 0,
+            "records": 0,
+            "image_actions": 0,
+            "skipped_updates": 0,
+        }
+
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    WITH eligible AS (
+                        SELECT id
+                        FROM {self.intake_table}
+                        WHERE status IN ('success', 'skipped')
+                          AND processed_at IS NOT NULL
+                          AND processed_at <= NOW() - (%(retention_days)s * INTERVAL '1 day')
+                          AND (
+                              raw_record ? 'payload'
+                              OR raw_payload ? 'farmer'
+                              OR enriched_payload IS NOT NULL
+                              OR mapped_payload IS NOT NULL
+                          )
+                        ORDER BY id
+                        LIMIT %(limit)s
+                    )
+                    UPDATE {self.intake_table} intake
+                    SET raw_record = jsonb_build_object(
+                            '_cleanup', true,
+                            'record_id', intake.record_id,
+                            'batch_reference', intake.batch_reference,
+                            'cleaned_at', NOW()
+                        ),
+                        raw_payload = jsonb_build_object(
+                            '_cleanup', true,
+                            'record_id', intake.record_id,
+                            'batch_reference', intake.batch_reference,
+                            'cleaned_at', NOW()
+                        ),
+                        enriched_payload = NULL,
+                        mapped_payload = NULL,
+                        updated_at = NOW()
+                    FROM eligible
+                    WHERE intake.id = eligible.id
+                    """
+                    ,
+                    {"retention_days": retention_days, "limit": limit},
+                )
+                counts["intake"] = cursor.rowcount
+
+                cursor.execute(
+                    f"""
+                    WITH eligible AS (
+                        SELECT action.id
+                        FROM {self.image_action_table} action
+                        JOIN {self.intake_table} intake ON intake.id = action.intake_id
+                        WHERE intake.status IN ('success', 'skipped')
+                          AND action.status IN ('success', 'skipped', 'failed')
+                          AND intake.processed_at IS NOT NULL
+                          AND intake.processed_at <= NOW() - (%(retention_days)s * INTERVAL '1 day')
+                          AND NOT (action.image_payload ? '_cleanup')
+                        ORDER BY action.id
+                        LIMIT %(limit)s
+                    )
+                    UPDATE {self.image_action_table} action
+                    SET image_payload = jsonb_build_object(
+                            '_cleanup', true,
+                            'record_id', action.record_id,
+                            'image_label', action.image_label,
+                            'filename', action.filename,
+                            'content_type', action.content_type,
+                            'storage_file_id', action.storage_file_id,
+                            'cleaned_at', NOW()
+                        ),
+                        updated_at = NOW()
+                    FROM eligible
+                    WHERE action.id = eligible.id
+                    """
+                    ,
+                    {"retention_days": retention_days, "limit": limit},
+                )
+                counts["image_actions"] = cursor.rowcount
+
+                cursor.execute(
+                    f"""
+                    WITH eligible AS (
+                        SELECT id
+                        FROM {self.table}
+                        WHERE status = 'stored'
+                          AND updated_at <= NOW() - (%(retention_days)s * INTERVAL '1 day')
+                          AND (raw_payload ? 'farmer' OR mapped_payload ? 'given_name')
+                        ORDER BY id
+                        LIMIT %(limit)s
+                    )
+                    UPDATE {self.table} records
+                    SET raw_payload = jsonb_build_object(
+                            '_cleanup', true,
+                            'record_id', records.record_id,
+                            'batch_reference', records.batch_reference,
+                            'cleaned_at', NOW()
+                        ),
+                        mapped_payload = jsonb_build_object(
+                            '_cleanup', true,
+                            'record_id', records.record_id,
+                            'batch_reference', records.batch_reference,
+                            'cleaned_at', NOW()
+                        ),
+                        updated_at = NOW()
+                    FROM eligible
+                    WHERE records.id = eligible.id
+                    """
+                    ,
+                    {"retention_days": retention_days, "limit": limit},
+                )
+                counts["records"] = cursor.rowcount
+
+                cursor.execute(
+                    f"""
+                    WITH eligible AS (
+                        SELECT id
+                        FROM {self.skipped_update_table}
+                        WHERE created_at <= NOW() - (%(retention_days)s * INTERVAL '1 day')
+                          AND (raw_payload ? 'farmer' OR mapped_payload ? 'given_name')
+                        ORDER BY id
+                        LIMIT %(limit)s
+                    )
+                    UPDATE {self.skipped_update_table} skipped
+                    SET raw_payload = jsonb_build_object(
+                            '_cleanup', true,
+                            'record_id', skipped.record_id,
+                            'batch_reference', skipped.batch_reference,
+                            'cleaned_at', NOW()
+                        ),
+                        mapped_payload = jsonb_build_object(
+                            '_cleanup', true,
+                            'record_id', skipped.record_id,
+                            'batch_reference', skipped.batch_reference,
+                            'cleaned_at', NOW()
+                        )
+                    FROM eligible
+                    WHERE skipped.id = eligible.id
+                    """
+                    ,
+                    {"retention_days": retention_days, "limit": limit},
+                )
+                counts["skipped_updates"] = cursor.rowcount
+            connection.commit()
+
+        return counts
+
     def insert_record(
         self,
         *,

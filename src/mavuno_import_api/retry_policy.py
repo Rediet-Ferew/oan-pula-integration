@@ -21,6 +21,7 @@ _TRANSIENT_ERROR_PATTERNS = [
     r"http error (429|500|502|503|504)",
     r"server disconnected",
     r"network is unreachable",
+    r"cannot assign requested address",
 ]
 
 

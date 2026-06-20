@@ -40,6 +40,42 @@ def enrich_payload_images(
     return enriched
 
 
+def remove_existing_land_certificate_images(payload: dict[str, Any], existing_land_ids: set[str]) -> dict[str, Any]:
+    if not existing_land_ids:
+        return payload
+
+    cleaned = deepcopy(payload)
+    _remove_farmer_existing_land_certificate_images(cleaned.get("farmer") or cleaned.get("primary_farmer"), existing_land_ids)
+    for farmer in cleaned.get("additional_farmers") or []:
+        _remove_farmer_existing_land_certificate_images(farmer, existing_land_ids)
+    _remove_legacy_existing_land_certificate_images(cleaned, existing_land_ids)
+    for farmer in cleaned.get("additional_farmers") or []:
+        _remove_legacy_existing_land_certificate_images(farmer, existing_land_ids)
+    return cleaned
+
+
+def _remove_farmer_existing_land_certificate_images(farmer: Any, existing_land_ids: set[str]) -> None:
+    if not isinstance(farmer, dict):
+        return
+    production = farmer.get("production") or {}
+    for land in production.get("land_information") or []:
+        if not isinstance(land, dict):
+            continue
+        land_id = land.get("land_id")
+        if land_id in existing_land_ids:
+            land.pop("land_certificate_image", None)
+
+
+def _remove_legacy_existing_land_certificate_images(payload: dict[str, Any], existing_land_ids: set[str]) -> None:
+    for land in payload.get("land_information_ids") or []:
+        if not isinstance(land, dict):
+            continue
+        land_id = land.get("land_id") or land.get("hh_member_land_id")
+        if land_id in existing_land_ids:
+            land.pop("land_certificate", None)
+            land.pop("hh_member_land_certificate", None)
+
+
 def _enrich_farmer_land_images(farmer: Any, timeout_seconds: int, max_bytes: int) -> None:
     if not isinstance(farmer, dict):
         return

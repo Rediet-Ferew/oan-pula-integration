@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from copy import deepcopy
 from typing import Any
 import base64
 import hashlib
@@ -102,6 +103,31 @@ class OdooDirectDatabase:
                 raise
 
         return DirectImportResult(partner_id=partner_id, partner_name=row[0] if row else None, created=created)
+
+    def existing_land_certificate_land_ids(self, payload: dict[str, Any]) -> set[str]:
+        payload = deepcopy(payload)
+        _validate_farmer_payload(payload)
+        land_ids = _payload_land_ids(payload)
+        if not land_ids:
+            return set()
+
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                helper = _Writer(cursor, self.settings)
+                partner_id = helper.find_existing_partner(payload)
+                if partner_id is None:
+                    return set()
+                cursor.execute(
+                    """
+                    SELECT land_id
+                    FROM g2p_land_information
+                    WHERE partner_id = %s
+                      AND land_id = ANY(%s)
+                      AND land_certificate IS NOT NULL
+                    """,
+                    (partner_id, land_ids),
+                )
+                return {row[0] for row in cursor.fetchall() if row[0]}
 
     def attach_land_certificate_image(
         self,
@@ -962,6 +988,20 @@ def _land_certificate_payload(item: dict[str, Any]) -> dict[str, Any] | None:
         "filename": "land_certificate",
         "content": text,
     }
+
+
+def _payload_land_ids(payload: dict[str, Any]) -> list[str]:
+    land_ids = []
+    for item in payload.get("land_information_ids") or []:
+        if not isinstance(item, dict):
+            continue
+        land_id = _clean_text(item.get("land_id") or item.get("hh_member_land_id"))
+        if land_id:
+            land_ids.append(land_id)
+    for farmer in payload.get("additional_farmers") or []:
+        if isinstance(farmer, dict):
+            land_ids.extend(_payload_land_ids(farmer))
+    return sorted(set(land_ids))
 
 
 def _land_integration_status(item: dict[str, Any]) -> str | None:

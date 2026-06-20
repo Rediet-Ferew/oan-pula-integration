@@ -15,7 +15,7 @@ import uvicorn
 from .config import get_settings
 from .database import ImageActionRecord, MavunoDatabase
 from .odoo_direct_db import OdooDirectDatabase, _land_certificate_payload
-from .image_payload import enrich_payload_images
+from .image_payload import enrich_payload_images, remove_existing_land_certificate_images
 from .schemas import (
     MavunoBatchImportRequest,
     MavunoBatchImportResponse,
@@ -328,6 +328,17 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
                             raw_payload=raw_payload,
                         )
                         intake_id = intake.id
+
+                    if direct_database:
+                        existing_certificate_land_ids = direct_database.existing_land_certificate_land_ids(
+                            normalize_batch_record(raw_record)["payload"]
+                        )
+                        if existing_certificate_land_ids:
+                            raw_payload = remove_existing_land_certificate_images(
+                                raw_payload,
+                                existing_certificate_land_ids,
+                            )
+                            raw_record["payload"] = raw_payload
 
                     if settings.image_fetch_enabled:
                         raw_payload = enrich_payload_images(

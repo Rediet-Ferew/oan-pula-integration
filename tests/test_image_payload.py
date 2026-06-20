@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from mavuno_import_api.image_payload import enrich_payload_images
+from mavuno_import_api.image_payload import enrich_payload_images, remove_existing_land_certificate_images
 
 
 class ImagePayloadTests(unittest.TestCase):
@@ -59,6 +59,33 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertEqual(certificate["filename"], "MAY 9 HEADER (1).png")
         self.assertEqual(certificate["content_type"], "image/png")
         self.assertTrue(certificate["data_base64"])
+
+    def test_removes_existing_land_certificate_images_before_fetch(self):
+        payload = {
+            "farmer": {
+                "production": {
+                    "land_information": [
+                        {
+                            "land_id": "LAND-1",
+                            "land_certificate_image": "https://example.test/cert-1.jpg",
+                            "total_land_area": 2,
+                        },
+                        {
+                            "land_id": "LAND-2",
+                            "land_certificate_image": "https://example.test/cert-2.jpg",
+                        },
+                    ]
+                }
+            }
+        }
+
+        cleaned = remove_existing_land_certificate_images(payload, {"LAND-1"})
+
+        lands = cleaned["farmer"]["production"]["land_information"]
+        self.assertNotIn("land_certificate_image", lands[0])
+        self.assertEqual(lands[0]["total_land_area"], 2)
+        self.assertEqual(lands[1]["land_certificate_image"], "https://example.test/cert-2.jpg")
+        self.assertIn("land_certificate_image", payload["farmer"]["production"]["land_information"][0])
 
 
 if __name__ == "__main__":
