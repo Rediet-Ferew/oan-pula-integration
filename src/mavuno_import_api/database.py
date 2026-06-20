@@ -27,6 +27,18 @@ class IntakeRecord:
 
 
 @dataclass(frozen=True)
+class IntakePayloadRecord:
+    id: int
+    batch_reference: str | None
+    import_xmlid: str | None
+    record_id: str | None
+    write_target: str | None
+    raw_record: dict[str, Any]
+    raw_payload: dict[str, Any]
+    status: str
+
+
+@dataclass(frozen=True)
 class SkippedUpdateRecord:
     id: int
 
@@ -410,6 +422,7 @@ class MavunoDatabase:
         write_target: str,
         raw_record: dict[str, Any],
         raw_payload: dict[str, Any],
+        status: str = "received",
     ) -> IntakeRecord:
         self.ensure_intake_schema()
 
@@ -423,7 +436,8 @@ class MavunoDatabase:
                         record_id,
                         write_target,
                         raw_record,
-                        raw_payload
+                        raw_payload,
+                        status
                     )
                     VALUES (
                         %(batch_reference)s,
@@ -431,7 +445,8 @@ class MavunoDatabase:
                         %(record_id)s,
                         %(write_target)s,
                         %(raw_record)s::jsonb,
-                        %(raw_payload)s::jsonb
+                        %(raw_payload)s::jsonb,
+                        %(status)s
                     )
                     RETURNING id
                     """,
@@ -442,12 +457,46 @@ class MavunoDatabase:
                         "write_target": write_target,
                         "raw_record": json.dumps(raw_record),
                         "raw_payload": json.dumps(raw_payload),
+                        "status": status,
                     },
                 )
                 row = cursor.fetchone()
             connection.commit()
 
         return IntakeRecord(id=row[0])
+
+    def get_intake_record(self, intake_id: int) -> IntakePayloadRecord | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    SELECT id,
+                           batch_reference,
+                           import_xmlid,
+                           record_id,
+                           write_target,
+                           raw_record,
+                           raw_payload,
+                           status
+                    FROM {self.intake_table}
+                    WHERE id = %s
+                    """,
+                    (intake_id,),
+                )
+                row = cursor.fetchone()
+
+        if not row:
+            return None
+        return IntakePayloadRecord(
+            id=row[0],
+            batch_reference=row[1],
+            import_xmlid=row[2],
+            record_id=row[3],
+            write_target=row[4],
+            raw_record=row[5],
+            raw_payload=row[6],
+            status=row[7],
+        )
 
     def update_intake_record(
         self,

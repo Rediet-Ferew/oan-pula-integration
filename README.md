@@ -23,8 +23,7 @@ Each row stores:
 ## Configuration
 
 The API reads configuration from process environment variables. In Docker, keep
-the runtime values in `docker-compose.yml` under the `api.environment` section.
-No `.env` file is required for the Docker workflow.
+the runtime values in `.env`, which is loaded by `docker-compose.yml`.
 
 - `DATABASE_URL`: PostgreSQL connection URL, for example `postgresql://user:pass@127.0.0.1:5432/bun`
 - Or set `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER`, and `DATABASE_PASSWORD`
@@ -37,6 +36,12 @@ No `.env` file is required for the Docker workflow.
 - `MAVUNO_IMPORT_ALLOW_UPDATES`: when `true`, `odoo_direct` updates existing
   matched partners. When `false`, matched existing partners are not updated; the
   incoming record is stored in `mavuno_import_skipped_updates`.
+- `MAVUNO_ASYNC_IMPORT_ENABLED`: when `true`, the API stores incoming records in
+  `mavuno_import_intake` as `queued` and Celery workers push them to the target
+  database in the background.
+- `CELERY_BROKER_URL`: Celery broker URL, for example `redis://redis:6379/0`.
+- `CELERY_RESULT_BACKEND`: Celery result backend URL, for example `redis://redis:6379/1`.
+- `MAVUNO_WORKER_CONCURRENCY`: Celery worker concurrency, default `2`.
 - `MAVUNO_IMAGE_FETCH_ENABLED`: convert image URLs to base64 before mapping, default `true`
 - `MAVUNO_IMAGE_FETCH_TIMEOUT_SECONDS`: image download timeout, default `20`
 - `MAVUNO_IMAGE_FETCH_MAX_BYTES`: maximum image size in bytes, default `10485760`
@@ -191,7 +196,7 @@ a disposable copy of the Odoo database until the full mapping and update policy
 has been verified.
 
 By default, direct writes update existing partners when one is found by Mavuno
-Farmer ID, Farmer ODK ACK ID, UID, RID, or FAN. To disable updates while still
+Farmer ID, UID, RID, or FAN. To disable updates while still
 capturing incoming matched records, set:
 
 ```text
@@ -201,6 +206,38 @@ MAVUNO_IMPORT_ALLOW_UPDATES=false
 With updates disabled, newly unmatched farmers can still be created, but matched
 existing farmers are skipped and stored in `mavuno_import_skipped_updates` with
 the raw payload, mapped payload, matched partner, and reason.
+
+Incoming records from this API do not populate `Farmer ODK ACK ID`.
+
+## Async Imports
+
+Set `MAVUNO_ASYNC_IMPORT_ENABLED=true` to move Odoo writes out of the HTTP
+request path. In this mode, `POST /mavuno/imports/batch` validates the request
+shape, stores each record in `mavuno_import_intake` with `status='queued'`, and
+submits a Celery task for each record.
+
+The worker then performs the slower work:
+
+- image URL enrichment/base64 conversion
+- payload normalization
+- Odoo lookup validation such as region, zone, woreda, and kebele matching
+- `odoo_direct` writes or staging table writes
+- final intake status updates to `success`, `failed`, or `skipped`
+
+This reduces request latency and smooths Odoo database pressure because worker
+concurrency can be limited independently of API traffic.
+
+Run a local worker manually:
+
+```powershell
+celery -A mavuno_import_api.celery_app:celery_app worker --loglevel=INFO --concurrency=2
+```
+
+With Docker Compose, the `worker` and `redis` services are included:
+
+```powershell
+docker compose up --build
+```
 
 ## Run With uv
 
@@ -229,13 +266,13 @@ uv run python -m mavuno_import_api
 
 ## Run With Docker
 
-The Docker setup runs the API plus PostgreSQL. It defaults to `staging` mode,
-which stores raw/mapped payloads in the Docker PostgreSQL database. A plain
-PostgreSQL container does not include the Odoo schema, so `odoo_direct` still
-requires connecting to a real Odoo database.
+The Docker setup runs the API, worker, Redis, and PostgreSQL. It defaults to
+`staging` mode, which stores raw/mapped payloads in the Docker PostgreSQL
+database. A plain PostgreSQL container does not include the Odoo schema, so
+`odoo_direct` still requires connecting to a real Odoo database.
 
-The container uses the environment values from `docker-compose.yml`, including
-`DATABASE_URL`, `MAVUNO_IMPORT_WRITE_TARGET`, image conversion settings, and API
+The containers use environment values from `.env`, including `DATABASE_URL`,
+`MAVUNO_IMPORT_WRITE_TARGET`, async settings, image conversion settings, and API
 host/port.
 
 Build and start:

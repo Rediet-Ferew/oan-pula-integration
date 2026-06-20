@@ -269,6 +269,7 @@ def importer() -> MavunoStorageInfo:
         default_import_xmlid=settings.mavuno_import_xmlid,
         import_write_target=settings.import_write_target,
         import_allow_updates=settings.import_allow_updates,
+        async_import_enabled=settings.async_import_enabled,
     )
 
 
@@ -284,6 +285,9 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
     try:
         if settings.import_write_target not in {"staging", "odoo_direct"}:
             raise ValueError("MAVUNO_IMPORT_WRITE_TARGET must be 'staging' or 'odoo_direct'.")
+
+        if settings.async_import_enabled:
+            return _queue_batch_import(payload, xmlid)
 
         database = _database() if settings.import_write_target == "staging" else None
         direct_database = _direct_database() if settings.import_write_target == "odoo_direct" else None
@@ -458,6 +462,7 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
                 "processed": chunk_succeeded + chunk_skipped + chunk_failed,
                 "succeeded": chunk_succeeded,
                 "skipped": chunk_skipped,
+                "queued": 0,
                 "failed": chunk_failed,
                 "results": chunk_results,
             }
@@ -469,6 +474,7 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
                     "processed": chunk_result["processed"],
                     "succeeded": chunk_result["succeeded"],
                     "skipped": chunk_result["skipped"],
+                    "queued": chunk_result["queued"],
                     "failed": chunk_result["failed"],
                     "results": chunk_result["results"],
                 }
@@ -501,6 +507,7 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
             processed=processed,
             succeeded=succeeded,
             skipped=skipped,
+            queued=0,
             failed=failed,
             image_actions_queued=len(queued_image_actions),
             image_actions_processed=image_action_counts["processed"],
@@ -517,6 +524,102 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
         return response
     except Exception as exc:
         _raise_api_error(exc)
+
+
+def _queue_batch_import(payload: MavunoBatchImportRequest, xmlid: str) -> MavunoBatchImportResponse:
+    from .tasks import process_intake_record_task
+
+    database = _database()
+    database.ensure_intake_schema()
+
+    chunks = []
+    processed = 0
+    queued = 0
+    failed = 0
+
+    for chunk_index, (start, chunk_records) in enumerate(_chunk_records(payload.records, payload.chunk_size), start=1):
+        chunk_results = []
+        chunk_queued = 0
+        chunk_failed = 0
+
+        for offset, record in enumerate(chunk_records):
+            raw_record = record.model_dump()
+            raw_payload = raw_record.get("payload") or {}
+            try:
+                intake = database.insert_intake_record(
+                    batch_reference=payload.batch_reference,
+                    import_xmlid=xmlid,
+                    record_id=record.record_id,
+                    write_target=settings.import_write_target,
+                    raw_record=raw_record,
+                    raw_payload=raw_payload,
+                    status="queued",
+                )
+                process_intake_record_task.delay(intake.id)
+                chunk_queued += 1
+                chunk_results.append(
+                    {
+                        "index": start + offset,
+                        "record_id": record.record_id,
+                        "status": "queued",
+                        "intake_id": intake.id,
+                        "reason": "Record stored and queued for background import.",
+                    }
+                )
+            except Exception as exc:
+                chunk_failed += 1
+                chunk_results.append(
+                    {
+                        "index": start + offset,
+                        "record_id": record.record_id,
+                        "status": "failed",
+                        "error": str(exc),
+                    }
+                )
+                if payload.stop_on_error:
+                    break
+
+        chunk_processed = chunk_queued + chunk_failed
+        chunks.append(
+            {
+                "chunk_index": chunk_index,
+                "requested": len(chunk_records),
+                "processed": chunk_processed,
+                "succeeded": 0,
+                "skipped": 0,
+                "queued": chunk_queued,
+                "failed": chunk_failed,
+                "results": chunk_results,
+            }
+        )
+        processed += chunk_processed
+        queued += chunk_queued
+        failed += chunk_failed
+
+        if payload.stop_on_error and chunk_failed:
+            break
+
+    response = MavunoBatchImportResponse(
+        batch_reference=payload.batch_reference,
+        import_xmlid=xmlid,
+        importer_id=None,
+        storage_table=settings.intake_table,
+        total_records=len(payload.records),
+        chunk_size=payload.chunk_size,
+        chunk_count=len(chunks),
+        processed=processed,
+        succeeded=0,
+        skipped=0,
+        queued=queued,
+        failed=failed,
+        chunks=chunks,
+    )
+    logger.info(
+        "Mavuno async batch queue response: timestamp=%s body=%s",
+        _log_timestamp(),
+        response.model_dump_json(),
+    )
+    return response
 
 
 def run() -> None:

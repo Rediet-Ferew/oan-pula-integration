@@ -12,12 +12,35 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_started
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import os, urllib.request; port = os.getenv('MAVUNO_API_PORT', '8010'); urllib.request.urlopen(f'http://127.0.0.1:{port}/mavuno/health').read()\""]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 10s
+
+  worker:
+    build: .
+    container_name: ${MAVUNO_WORKER_CONTAINER_NAME:-mavuno-import-worker}
+    env_file:
+      - .env
+    command: ["celery", "-A", "mavuno_import_api.celery_app:celery_app", "worker", "--loglevel=INFO", "--concurrency=${MAVUNO_WORKER_CONCURRENCY:-2}"]
+    networks:
+      - default
+      - odoo_network
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  redis:
+    image: redis:7-alpine
+    container_name: ${MAVUNO_REDIS_CONTAINER_NAME:-mavuno-import-redis}
+    ports:
+      - "${REDIS_HOST_PORT:-6379}:6379"
 
   db:
     image: postgres:16-alpine

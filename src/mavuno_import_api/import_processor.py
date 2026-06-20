@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from typing import Any
+
+from .config import Settings, get_settings
+from .database import ImageActionRecord, MavunoDatabase
+from .image_payload import enrich_payload_images
+from .odoo_direct_db import OdooDirectDatabase, _land_certificate_payload
+from .payload_mapper import normalize_batch_record
+
+
+@dataclass(frozen=True)
+class ProcessRecordResult:
+    intake_id: int
+    record_id: str | None
+    status: str
+    stored_record_id: int | None = None
+    partner_id: int | None = None
+    partner_name: str | None = None
+    skipped_record_id: int | None = None
+    reason: str | None = None
+    error: str | None = None
+    image_actions_queued: int = 0
+    image_actions_processed: int = 0
+    image_actions_pending: int = 0
+    image_actions_skipped: int = 0
+    image_actions_failed: int = 0
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def process_intake_record(intake_id: int, settings: Settings | None = None) -> ProcessRecordResult:
+    settings = settings or get_settings()
+    database = MavunoDatabase(settings)
+    intake = database.get_intake_record(intake_id)
+    if not intake:
+        raise ValueError(f"Intake record not found: {intake_id}")
+
+    database.update_intake_record(intake_id, status="processing")
+    raw_record = intake.raw_record
+    raw_payload = raw_record.get("payload") or intake.raw_payload or {}
+
+    try:
+        if settings.image_fetch_enabled:
+            raw_payload = enrich_payload_images(
+                raw_payload,
+                timeout_seconds=settings.image_fetch_timeout_seconds,
+                max_bytes=settings.image_fetch_max_bytes,
+            )
+            raw_record["payload"] = raw_payload
+
+        normalized_record = normalize_batch_record(raw_record)
+        mapped_payload = normalized_record["payload"]
+
+        if settings.import_write_target == "odoo_direct":
+            direct_database = OdooDirectDatabase(settings)
+            imported = direct_database.import_farmer(
+                mapped_payload,
+                allow_updates=settings.import_allow_updates,
+            )
+            if imported.skipped:
+                skipped_record = database.insert_skipped_update(
+                    batch_reference=intake.batch_reference,
+                    import_xmlid=intake.import_xmlid,
+                    record_id=intake.record_id,
+                    write_target=settings.import_write_target,
+                    matched_partner_id=imported.partner_id,
+                    matched_partner_name=imported.partner_name,
+                    raw_payload=raw_payload,
+                    mapped_payload=mapped_payload,
+                    reason=imported.reason or "Existing partner matched; updates are disabled.",
+                )
+                database.update_intake_record(
+                    intake_id,
+                    status="skipped",
+                    enriched_payload=raw_payload,
+                    mapped_payload=mapped_payload,
+                    partner_id=imported.partner_id,
+                    partner_name=imported.partner_name,
+                    error=imported.reason,
+                )
+                return ProcessRecordResult(
+                    intake_id=intake_id,
+                    record_id=intake.record_id,
+                    status="skipped",
+                    partner_id=imported.partner_id,
+                    partner_name=imported.partner_name,
+                    skipped_record_id=skipped_record.id,
+                    reason=imported.reason,
+                )
+
+            queued_actions = _queue_image_actions(
+                database,
+                batch_reference=intake.batch_reference,
+                record_id=intake.record_id,
+                intake_id=intake_id,
+                partner_id=imported.partner_id,
+                mapped_payload=mapped_payload,
+            )
+            image_counts = _process_image_actions(
+                queued_actions,
+                database=database,
+                direct_database=direct_database,
+            )
+            database.update_intake_record(
+                intake_id,
+                status="success",
+                enriched_payload=raw_payload,
+                mapped_payload=mapped_payload,
+                partner_id=imported.partner_id,
+                partner_name=imported.partner_name,
+            )
+            return ProcessRecordResult(
+                intake_id=intake_id,
+                record_id=intake.record_id,
+                status="success",
+                partner_id=imported.partner_id,
+                partner_name=imported.partner_name,
+                image_actions_queued=len(queued_actions),
+                image_actions_processed=image_counts["processed"],
+                image_actions_pending=image_counts["pending"],
+                image_actions_skipped=image_counts["skipped"],
+                image_actions_failed=image_counts["failed"],
+            )
+
+        if settings.import_write_target == "staging":
+            stored = database.insert_record(
+                batch_reference=intake.batch_reference,
+                import_xmlid=intake.import_xmlid,
+                record_id=intake.record_id,
+                raw_payload=raw_payload,
+                mapped_payload=mapped_payload,
+            )
+            database.update_intake_record(
+                intake_id,
+                status="success",
+                enriched_payload=raw_payload,
+                mapped_payload=mapped_payload,
+                stored_record_id=stored.id,
+                partner_name=stored.full_name,
+            )
+            return ProcessRecordResult(
+                intake_id=intake_id,
+                record_id=intake.record_id,
+                status="success",
+                stored_record_id=stored.id,
+                partner_name=stored.full_name,
+            )
+
+        raise ValueError("MAVUNO_IMPORT_WRITE_TARGET must be 'staging' or 'odoo_direct'.")
+    except Exception as exc:
+        database.update_intake_record(intake_id, status="failed", error=str(exc))
+        return ProcessRecordResult(
+            intake_id=intake_id,
+            record_id=intake.record_id,
+            status="failed",
+            error=str(exc),
+        )
+
+
+def _image_has_content(image: dict[str, Any]) -> bool:
+    return bool(image.get("data_base64") or image.get("content"))
+
+
+def _queue_image_actions(
+    database: MavunoDatabase,
+    *,
+    batch_reference: str | None,
+    record_id: str | None,
+    intake_id: int | None,
+    partner_id: int | None,
+    mapped_payload: dict[str, Any],
+) -> list[ImageActionRecord]:
+    actions = []
+
+    for item in mapped_payload.get("land_information_ids") or []:
+        certificate = _land_certificate_payload(item)
+        if not certificate:
+            continue
+        land_id = item.get("land_id") or item.get("hh_member_land_id")
+        actions.append(
+            database.insert_image_action(
+                batch_reference=batch_reference,
+                record_id=record_id,
+                intake_id=intake_id,
+                partner_id=partner_id,
+                target_model="g2p_land_information",
+                target_key=land_id,
+                image_label="land_certificate",
+                image_payload=certificate,
+            )
+        )
+
+    for image in mapped_payload.get("survey_images") or []:
+        if not isinstance(image, dict) or not _image_has_content(image):
+            continue
+        label = image.get("label") or "survey_image"
+        actions.append(
+            database.insert_image_action(
+                batch_reference=batch_reference,
+                record_id=record_id,
+                intake_id=intake_id,
+                partner_id=partner_id,
+                target_model="res_partner",
+                target_key=label,
+                image_label=label,
+                image_payload=image,
+            )
+        )
+
+    return actions
+
+
+def _process_image_actions(
+    actions: list[ImageActionRecord],
+    *,
+    database: MavunoDatabase,
+    direct_database: OdooDirectDatabase,
+) -> dict[str, int]:
+    counts = {"processed": 0, "pending": 0, "skipped": 0, "failed": 0}
+
+    for action in actions:
+        try:
+            if action.target_model == "g2p_land_information" and action.image_label == "land_certificate":
+                if action.partner_id is None:
+                    raise ValueError("Image action is missing partner_id.")
+                result = direct_database.attach_land_certificate_image(
+                    partner_id=action.partner_id,
+                    land_id=action.target_key,
+                    certificate=action.image_payload,
+                )
+                database.update_image_action(
+                    action.id,
+                    status="success",
+                    storage_file_id=result.storage_file_id,
+                )
+                counts["processed"] += 1
+                continue
+
+            counts["pending"] += 1
+        except Exception as exc:
+            database.update_image_action(action.id, status="failed", error=str(exc))
+            counts["failed"] += 1
+
+    return counts

@@ -9,6 +9,7 @@ description = "FastAPI batch import API for Mavuno into OpenG2P ATI"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+  "celery[redis]>=5.3,<6",
   "fastapi>=0.110,<1",
   "uvicorn[standard]>=0.29,<1",
   "psycopg[binary]>=3.1,<4",
