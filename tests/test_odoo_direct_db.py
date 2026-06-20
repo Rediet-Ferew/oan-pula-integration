@@ -1,5 +1,7 @@
 import unittest
 from datetime import date, datetime
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from mavuno_import_api.odoo_direct_db import (
     IMPORT_SOURCE_CODE,
@@ -61,6 +63,22 @@ def _location_payload(**overrides):
 class OdooDirectDatabaseMappingTests(unittest.TestCase):
     def test_static_import_source_code_is_pula(self):
         self.assertEqual(IMPORT_SOURCE_CODE, "pula")
+
+    def test_direct_database_connects_to_odoo_database_url(self):
+        from mavuno_import_api.odoo_direct_db import OdooDirectDatabase
+
+        settings = SimpleNamespace(
+            odoo_database_configured=True,
+            odoo_database_url="postgresql://odoo-db",
+            database_url="postgresql://api-db",
+        )
+        database = OdooDirectDatabase(settings)
+        psycopg = Mock()
+
+        with patch.dict("sys.modules", {"psycopg": psycopg}):
+            database._connect()
+
+        psycopg.connect.assert_called_once_with("postgresql://odoo-db")
 
     def test_partner_values_apply_partner_defaults(self):
         writer = _Writer(_FakeCursor())

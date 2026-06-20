@@ -43,8 +43,8 @@ class ImageAttachmentResult:
 class OdooDirectDatabase:
     def __init__(self, settings: Settings):
         self.settings = settings
-        if not settings.database_configured:
-            raise RuntimeError("DATABASE_URL or DATABASE_NAME must be set.")
+        if not settings.odoo_database_configured:
+            raise RuntimeError("ODOO_DATABASE_URL or ODOO_DATABASE_NAME must be set for odoo_direct.")
 
     def import_farmer(self, payload: dict[str, Any], *, allow_updates: bool = True) -> DirectImportResult:
         _validate_farmer_payload(payload)
@@ -155,7 +155,7 @@ class OdooDirectDatabase:
         except ImportError as exc:
             raise RuntimeError("psycopg is not installed. Install project dependencies first.") from exc
 
-        return psycopg.connect(self.settings.database_url)
+        return psycopg.connect(self.settings.odoo_database_url)
 
 
 class OdooRpcClient:

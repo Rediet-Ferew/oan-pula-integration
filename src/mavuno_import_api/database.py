@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 import json
 import re
@@ -36,6 +37,7 @@ class IntakePayloadRecord:
     raw_record: dict[str, Any]
     raw_payload: dict[str, Any]
     status: str
+    retry_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -141,10 +143,38 @@ class MavunoDatabase:
                         stored_record_id BIGINT,
                         partner_id BIGINT,
                         partner_name TEXT,
+                        retry_count INTEGER NOT NULL DEFAULT 0,
+                        retryable BOOLEAN NOT NULL DEFAULT FALSE,
+                        last_retry_at TIMESTAMPTZ,
+                        next_retry_at TIMESTAMPTZ,
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         processed_at TIMESTAMPTZ
                     )
+                    """
+                )
+                cursor.execute(
+                    f"""
+                    ALTER TABLE {self.intake_table}
+                    ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0
+                    """
+                )
+                cursor.execute(
+                    f"""
+                    ALTER TABLE {self.intake_table}
+                    ADD COLUMN IF NOT EXISTS retryable BOOLEAN NOT NULL DEFAULT FALSE
+                    """
+                )
+                cursor.execute(
+                    f"""
+                    ALTER TABLE {self.intake_table}
+                    ADD COLUMN IF NOT EXISTS last_retry_at TIMESTAMPTZ
+                    """
+                )
+                cursor.execute(
+                    f"""
+                    ALTER TABLE {self.intake_table}
+                    ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ
                     """
                 )
                 cursor.execute(
@@ -477,7 +507,8 @@ class MavunoDatabase:
                            write_target,
                            raw_record,
                            raw_payload,
-                           status
+                           status,
+                           retry_count
                     FROM {self.intake_table}
                     WHERE id = %s
                     """,
@@ -496,6 +527,7 @@ class MavunoDatabase:
             raw_record=row[5],
             raw_payload=row[6],
             status=row[7],
+            retry_count=row[8],
         )
 
     def update_intake_record(
@@ -509,6 +541,10 @@ class MavunoDatabase:
         stored_record_id: int | None = None,
         partner_id: int | None = None,
         partner_name: str | None = None,
+        retryable: bool | None = None,
+        increment_retry_count: bool = False,
+        next_retry_at: datetime | None = None,
+        clear_retry_state: bool = False,
     ) -> None:
         with self._connect() as connection:
             with connection.cursor() as cursor:
@@ -522,6 +558,22 @@ class MavunoDatabase:
                         stored_record_id = COALESCE(%(stored_record_id)s, stored_record_id),
                         partner_id = COALESCE(%(partner_id)s, partner_id),
                         partner_name = COALESCE(%(partner_name)s, partner_name),
+                        retry_count = retry_count + %(retry_count_increment)s,
+                        retryable = CASE
+                            WHEN %(clear_retry_state)s THEN FALSE
+                            WHEN %(retryable)s::boolean IS NULL THEN retryable
+                            ELSE %(retryable)s::boolean
+                        END,
+                        last_retry_at = CASE
+                            WHEN %(retry_count_increment)s > 0 THEN NOW()
+                            WHEN %(clear_retry_state)s THEN NULL
+                            ELSE last_retry_at
+                        END,
+                        next_retry_at = CASE
+                            WHEN %(clear_retry_state)s THEN NULL
+                            WHEN %(next_retry_at)s::timestamptz IS NULL THEN next_retry_at
+                            ELSE %(next_retry_at)s::timestamptz
+                        END,
                         updated_at = NOW(),
                         processed_at = NOW()
                     WHERE id = %(id)s
@@ -535,6 +587,10 @@ class MavunoDatabase:
                         "stored_record_id": stored_record_id,
                         "partner_id": partner_id,
                         "partner_name": partner_name,
+                        "retryable": retryable,
+                        "retry_count_increment": 1 if increment_retry_count else 0,
+                        "next_retry_at": next_retry_at,
+                        "clear_retry_state": clear_retry_state,
                     },
                 )
             connection.commit()

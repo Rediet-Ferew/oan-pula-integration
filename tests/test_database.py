@@ -97,6 +97,26 @@ class DatabaseMappingTests(unittest.TestCase):
         self.assertIn("CREATE TABLE IF NOT EXISTS", connection.cursor_instance.queries[1][0])
         self.assertTrue(connection.committed)
 
+    def test_intake_schema_adds_retry_metadata_columns(self):
+        settings = SimpleNamespace(
+            database_configured=True,
+            database_table="mavuno_import_records",
+            intake_table="mavuno_import_intake",
+            database_create_tables=True,
+        )
+        database = MavunoDatabase(settings)
+        connection = _FakeConnectionContext()
+        database._connect = lambda: connection
+
+        database.ensure_intake_schema()
+
+        queries = "\n".join(query for query, _params in connection.cursor_instance.queries)
+        self.assertIn("ADD COLUMN IF NOT EXISTS retry_count", queries)
+        self.assertIn("ADD COLUMN IF NOT EXISTS retryable", queries)
+        self.assertIn("ADD COLUMN IF NOT EXISTS last_retry_at", queries)
+        self.assertIn("ADD COLUMN IF NOT EXISTS next_retry_at", queries)
+        self.assertTrue(connection.committed)
+
 
 if __name__ == "__main__":
     unittest.main()

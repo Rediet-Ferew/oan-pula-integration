@@ -4,6 +4,8 @@ services:
     container_name: ${MAVUNO_API_CONTAINER_NAME:-mavuno-import-api}
     env_file:
       - .env
+    volumes:
+      - ./images:/app/images:ro
     ports:
       - "${MAVUNO_API_PORT:-8010}:${MAVUNO_API_PORT:-8010}"
     networks:
@@ -26,6 +28,8 @@ services:
     container_name: ${MAVUNO_WORKER_CONTAINER_NAME:-mavuno-import-worker}
     env_file:
       - .env
+    volumes:
+      - ./images:/app/images:ro
     command: ["celery", "-A", "mavuno_import_api.celery_app:celery_app", "worker", "--loglevel=INFO", "--concurrency=${MAVUNO_WORKER_CONCURRENCY:-2}"]
     networks:
       - default

@@ -33,7 +33,7 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertEqual(certificate["data_base64"], "aGVsbG8=")
 
     def test_enriches_local_file_paths(self):
-        image_path = Path(__file__).resolve().parents[1] / "images" / "MAY 1 (1).png"
+        image_path = Path(__file__).resolve().parents[1] / "images" / "MAY 9 HEADER (1).png"
         payload = {
             "survey_images": [{"label": "farmer_photo", "url": str(image_path)}],
             "farmer": {
@@ -51,12 +51,12 @@ class ImagePayloadTests(unittest.TestCase):
         enriched = enrich_payload_images(payload, timeout_seconds=1, max_bytes=2 * 1024 * 1024)
 
         image = enriched["survey_images"][0]
-        self.assertEqual(image["filename"], "MAY 1 (1).png")
+        self.assertEqual(image["filename"], "MAY 9 HEADER (1).png")
         self.assertEqual(image["content_type"], "image/png")
         self.assertTrue(image["data_base64"])
 
         certificate = enriched["farmer"]["production"]["land_information"][0]["land_certificate_image"]
-        self.assertEqual(certificate["filename"], "MAY 1 (1).png")
+        self.assertEqual(certificate["filename"], "MAY 9 HEADER (1).png")
         self.assertEqual(certificate["content_type"], "image/png")
         self.assertTrue(certificate["data_base64"])
 

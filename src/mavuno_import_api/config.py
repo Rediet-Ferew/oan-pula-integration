@@ -28,6 +28,10 @@ class Settings:
     auth_required: bool
     import_write_target: str
     import_allow_updates: bool
+    import_retry_enabled: bool
+    import_max_retries: int
+    import_retry_backoff_seconds: int
+    import_retry_backoff_max_seconds: int
     async_import_enabled: bool
     celery_broker_url: str
     celery_result_backend: str
@@ -37,6 +41,7 @@ class Settings:
     intake_enabled: bool
     intake_table: str
     database_url: str
+    odoo_database_url: str
     database_table: str
     database_create_tables: bool
     odoo_url: str
@@ -47,6 +52,10 @@ class Settings:
     @property
     def database_configured(self) -> bool:
         return bool(self.database_url)
+
+    @property
+    def odoo_database_configured(self) -> bool:
+        return bool(self.odoo_database_url)
 
     @property
     def odoo_rpc_configured(self) -> bool:
@@ -64,6 +73,17 @@ def get_settings() -> Settings:
         password = os.getenv("DATABASE_PASSWORD", "")
         database_url = f"postgresql://{user}:{password}@{host}:{port}/{name}"
 
+    odoo_database_url = os.getenv("ODOO_DATABASE_URL", "")
+    if not odoo_database_url and os.getenv("ODOO_DATABASE_NAME"):
+        host = os.getenv("ODOO_DATABASE_HOST", "127.0.0.1")
+        port = os.getenv("ODOO_DATABASE_PORT", "5432")
+        name = os.getenv("ODOO_DATABASE_NAME", "")
+        user = os.getenv("ODOO_DATABASE_USER", "")
+        password = os.getenv("ODOO_DATABASE_PASSWORD", "")
+        odoo_database_url = f"postgresql://{user}:{password}@{host}:{port}/{name}"
+    if not odoo_database_url:
+        odoo_database_url = database_url
+
     return Settings(
         mavuno_import_xmlid=os.getenv(
             "MAVUNO_IMPORT_XMLID",
@@ -77,6 +97,10 @@ def get_settings() -> Settings:
         auth_required=_env_bool("MAVUNO_AUTH_REQUIRED", False),
         import_write_target=os.getenv("MAVUNO_IMPORT_WRITE_TARGET", "staging").strip().lower(),
         import_allow_updates=_env_bool("MAVUNO_IMPORT_ALLOW_UPDATES", True),
+        import_retry_enabled=_env_bool("MAVUNO_IMPORT_RETRY_ENABLED", True),
+        import_max_retries=_env_int("MAVUNO_IMPORT_MAX_RETRIES", 3),
+        import_retry_backoff_seconds=_env_int("MAVUNO_IMPORT_RETRY_BACKOFF_SECONDS", 30),
+        import_retry_backoff_max_seconds=_env_int("MAVUNO_IMPORT_RETRY_BACKOFF_MAX_SECONDS", 300),
         async_import_enabled=_env_bool("MAVUNO_ASYNC_IMPORT_ENABLED", False),
         celery_broker_url=os.getenv("CELERY_BROKER_URL", "redis://redis:6379/0"),
         celery_result_backend=os.getenv("CELERY_RESULT_BACKEND", "redis://redis:6379/1"),
@@ -86,6 +110,7 @@ def get_settings() -> Settings:
         intake_enabled=_env_bool("MAVUNO_INTAKE_ENABLED", True),
         intake_table=os.getenv("MAVUNO_INTAKE_TABLE", "mavuno_import_intake"),
         database_url=database_url,
+        odoo_database_url=odoo_database_url,
         database_table=os.getenv("MAVUNO_DATABASE_TABLE", "mavuno_import_records"),
         database_create_tables=_env_bool("MAVUNO_DATABASE_CREATE_TABLES", True),
         odoo_url=os.getenv("ODOO_URL", "").rstrip("/"),

@@ -25,8 +25,14 @@ Each row stores:
 The API reads configuration from process environment variables. In Docker, keep
 the runtime values in `.env`, which is loaded by `docker-compose.yml`.
 
-- `DATABASE_URL`: PostgreSQL connection URL, for example `postgresql://user:pass@127.0.0.1:5432/bun`
+- `DATABASE_URL`: API-owned PostgreSQL connection URL for intake/audit/staging
+  tables, for example `postgresql://user:pass@127.0.0.1:5432/mavuno_import`
 - Or set `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER`, and `DATABASE_PASSWORD`
+- `ODOO_DATABASE_URL`: Odoo PostgreSQL connection URL used only when
+  `MAVUNO_IMPORT_WRITE_TARGET=odoo_direct`. If omitted, it falls back to
+  `DATABASE_URL` for backward compatibility.
+- Or set `ODOO_DATABASE_HOST`, `ODOO_DATABASE_PORT`, `ODOO_DATABASE_NAME`,
+  `ODOO_DATABASE_USER`, and `ODOO_DATABASE_PASSWORD`
 - `MAVUNO_DATABASE_TABLE`: staging table name, default `mavuno_import_records`
 - `MAVUNO_DATABASE_CREATE_TABLES`: auto-create the staging table, default `true`
 - `MAVUNO_INTAKE_ENABLED`: save raw incoming records before processing, default `true`
@@ -185,6 +191,21 @@ backward compatibility, but new clients should send the inner batch object only.
 
 Set `MAVUNO_IMPORT_WRITE_TARGET=odoo_direct` to bypass the staging table and
 write the mapped payload directly to the Odoo PostgreSQL tables.
+
+For production, keep API bookkeeping tables in the API database and direct Odoo
+writes in the Odoo database:
+
+```text
+DATABASE_URL=postgresql://mavuno:change-me@db:5432/mavuno_import
+ODOO_DATABASE_URL=postgresql://postgres:change-me@host.docker.internal:5433/odoo_dev?connect_timeout=5
+MAVUNO_IMPORT_WRITE_TARGET=odoo_direct
+```
+
+With this split, `mavuno_import_intake`, `mavuno_import_image_actions`,
+`mavuno_import_skipped_updates`, and the optional `mavuno_import_records`
+staging table are stored in the API database. Odoo tables such as
+`res_partner`, `g2p_land_information`, and `storage_file` remain in the Odoo
+database.
 
 The first direct-write implementation imports the main farmer into `res_partner`
 and writes core related rows for `g2p.reg.id`, `g2p.phone.number`,

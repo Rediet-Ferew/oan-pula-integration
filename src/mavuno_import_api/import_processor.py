@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .config import Settings, get_settings
@@ -8,6 +9,7 @@ from .database import ImageActionRecord, MavunoDatabase
 from .image_payload import enrich_payload_images
 from .odoo_direct_db import OdooDirectDatabase, _land_certificate_payload
 from .payload_mapper import normalize_batch_record
+from .retry_policy import is_retryable_error, retry_delay_seconds
 
 
 @dataclass(frozen=True)
@@ -21,6 +23,9 @@ class ProcessRecordResult:
     skipped_record_id: int | None = None
     reason: str | None = None
     error: str | None = None
+    retryable: bool = False
+    retry_count: int = 0
+    retry_after_seconds: int | None = None
     image_actions_queued: int = 0
     image_actions_processed: int = 0
     image_actions_pending: int = 0
@@ -34,6 +39,7 @@ class ProcessRecordResult:
 def process_intake_record(intake_id: int, settings: Settings | None = None) -> ProcessRecordResult:
     settings = settings or get_settings()
     database = MavunoDatabase(settings)
+    database.ensure_intake_schema()
     intake = database.get_intake_record(intake_id)
     if not intake:
         raise ValueError(f"Intake record not found: {intake_id}")
@@ -80,6 +86,7 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
                     partner_id=imported.partner_id,
                     partner_name=imported.partner_name,
                     error=imported.reason,
+                    clear_retry_state=True,
                 )
                 return ProcessRecordResult(
                     intake_id=intake_id,
@@ -111,6 +118,7 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
                 mapped_payload=mapped_payload,
                 partner_id=imported.partner_id,
                 partner_name=imported.partner_name,
+                clear_retry_state=True,
             )
             return ProcessRecordResult(
                 intake_id=intake_id,
@@ -140,6 +148,7 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
                 mapped_payload=mapped_payload,
                 stored_record_id=stored.id,
                 partner_name=stored.full_name,
+                clear_retry_state=True,
             )
             return ProcessRecordResult(
                 intake_id=intake_id,
@@ -151,12 +160,46 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
 
         raise ValueError("MAVUNO_IMPORT_WRITE_TARGET must be 'staging' or 'odoo_direct'.")
     except Exception as exc:
-        database.update_intake_record(intake_id, status="failed", error=str(exc))
+        retryable = settings.import_retry_enabled and is_retryable_error(exc)
+        if retryable and intake.retry_count < settings.import_max_retries:
+            next_retry_count = intake.retry_count + 1
+            delay_seconds = retry_delay_seconds(
+                retry_count=next_retry_count,
+                base_seconds=settings.import_retry_backoff_seconds,
+                max_seconds=settings.import_retry_backoff_max_seconds,
+            )
+            database.update_intake_record(
+                intake_id,
+                status="retrying",
+                error=str(exc),
+                retryable=True,
+                increment_retry_count=True,
+                next_retry_at=datetime.now(timezone.utc) + timedelta(seconds=delay_seconds),
+            )
+            return ProcessRecordResult(
+                intake_id=intake_id,
+                record_id=intake.record_id,
+                status="retrying",
+                error=str(exc),
+                retryable=True,
+                retry_count=next_retry_count,
+                retry_after_seconds=delay_seconds,
+            )
+
+        database.update_intake_record(
+            intake_id,
+            status="failed",
+            error=str(exc),
+            retryable=retryable,
+            next_retry_at=None,
+        )
         return ProcessRecordResult(
             intake_id=intake_id,
             record_id=intake.record_id,
             status="failed",
             error=str(exc),
+            retryable=retryable,
+            retry_count=intake.retry_count,
         )
 
 
