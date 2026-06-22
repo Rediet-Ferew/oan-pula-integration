@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 import logging
@@ -34,6 +34,7 @@ class ProcessRecordResult:
     image_actions_pending: int = 0
     image_actions_skipped: int = 0
     image_actions_failed: int = 0
+    image_action_errors: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -123,9 +124,11 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
                 database=database,
                 direct_database=direct_database,
             )
+            image_error_summary = _image_error_summary(image_counts["errors"])
             database.update_intake_record(
                 intake_id,
                 status="success",
+                error=image_error_summary,
                 enriched_payload=raw_payload,
                 mapped_payload=mapped_payload,
                 partner_id=imported.partner_id,
@@ -144,6 +147,7 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
                 image_actions_pending=image_counts["pending"],
                 image_actions_skipped=image_counts["skipped"],
                 image_actions_failed=image_counts["failed"],
+                image_action_errors=image_counts["errors"],
             )
 
         if settings.import_write_target == "staging":
@@ -289,8 +293,8 @@ def _process_image_actions(
     *,
     database: MavunoDatabase,
     direct_database: OdooDirectDatabase,
-) -> dict[str, int]:
-    counts = {"processed": 0, "pending": 0, "skipped": 0, "failed": 0}
+) -> dict[str, Any]:
+    counts: dict[str, Any] = {"processed": 0, "pending": 0, "skipped": 0, "failed": 0, "errors": []}
 
     for action in actions:
         try:
@@ -316,8 +320,25 @@ def _process_image_actions(
             logger.exception(error)
             database.update_image_action(action.id, status="failed", error=error)
             counts["failed"] += 1
+            counts["errors"].append(error)
 
+    if counts["failed"]:
+        logger.error(
+            "Mavuno image processing completed with failures: failed=%s processed=%s pending=%s errors=%s",
+            counts["failed"],
+            counts["processed"],
+            counts["pending"],
+            counts["errors"],
+        )
     return counts
+
+
+def _image_error_summary(errors: list[str]) -> str | None:
+    if not errors:
+        return None
+    first_errors = errors[:3]
+    suffix = "" if len(errors) <= 3 else f"; ... {len(errors) - 3} more image errors"
+    return f"{len(errors)} image action(s) failed: {' | '.join(first_errors)}{suffix}"
 
 
 def _format_image_action_error(action: ImageActionRecord, exc: Exception) -> str:

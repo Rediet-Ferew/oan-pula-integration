@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from mavuno_import_api import main
 from mavuno_import_api.database import ImageActionRecord
-from mavuno_import_api.import_processor import _format_image_action_error
+from mavuno_import_api.import_processor import _format_image_action_error, _image_error_summary
 from mavuno_import_api.schemas import MavunoBatchImportRequest
 
 
@@ -94,6 +94,21 @@ class AsyncImportQueueTests(unittest.TestCase):
         self.assertIn("partner_id=34", message)
         self.assertIn("filename=certificate.jpg", message)
         self.assertIn("reason=Odoo XML-RPC failed", message)
+
+    def test_image_error_summary_is_written_to_task_result_context(self):
+        errors = [
+            "Image processing failed during attach; action_id=1; reason=first",
+            "Image processing failed during attach; action_id=2; reason=second",
+            "Image processing failed during attach; action_id=3; reason=third",
+            "Image processing failed during attach; action_id=4; reason=fourth",
+        ]
+
+        summary = _image_error_summary(errors)
+
+        self.assertIn("4 image action(s) failed", summary)
+        self.assertIn("action_id=1", summary)
+        self.assertIn("action_id=3", summary)
+        self.assertIn("1 more image errors", summary)
 
 
 if __name__ == "__main__":
