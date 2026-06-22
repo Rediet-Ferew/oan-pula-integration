@@ -1,7 +1,11 @@
 import unittest
 from pathlib import Path
 
-from mavuno_import_api.image_payload import enrich_payload_images, remove_existing_land_certificate_images
+from mavuno_import_api.image_payload import (
+    ImageProcessingError,
+    enrich_payload_images,
+    remove_existing_land_certificate_images,
+)
 
 
 class ImagePayloadTests(unittest.TestCase):
@@ -86,6 +90,29 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertEqual(lands[0]["total_land_area"], 2)
         self.assertEqual(lands[1]["land_certificate_image"], "https://example.test/cert-2.jpg")
         self.assertIn("land_certificate_image", payload["farmer"]["production"]["land_information"][0])
+
+    def test_image_fetch_error_includes_context(self):
+        payload = {
+            "farmer": {
+                "production": {
+                    "land_information": [
+                        {
+                            "land_id": "LAND-ERR",
+                            "land_certificate_image": "ftp://example.test/cert.jpg",
+                        }
+                    ]
+                }
+            }
+        }
+
+        with self.assertRaises(ImageProcessingError) as raised:
+            enrich_payload_images(payload, timeout_seconds=1, max_bytes=100)
+
+        message = str(raised.exception)
+        self.assertIn("Image processing failed during fetch", message)
+        self.assertIn("label=land_certificate", message)
+        self.assertIn("land_id=LAND-ERR", message)
+        self.assertIn("source=ftp://example.test/cert.jpg", message)
 
 
 if __name__ == "__main__":

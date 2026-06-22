@@ -220,10 +220,30 @@ def _process_image_actions(
 
             counts["pending"] += 1
         except Exception as exc:
-            database.update_image_action(action.id, status="failed", error=str(exc))
+            error = _format_image_action_error(action, exc)
+            logger.exception(error)
+            database.update_image_action(action.id, status="failed", error=error)
             counts["failed"] += 1
 
     return counts
+
+
+def _format_image_action_error(action: ImageActionRecord, exc: Exception) -> str:
+    filename = action.image_payload.get("filename") if isinstance(action.image_payload, dict) else None
+    source = None
+    if isinstance(action.image_payload, dict):
+        source = action.image_payload.get("url") or action.image_payload.get("filename")
+    return (
+        "Image processing failed during attach; "
+        f"action_id={action.id}; "
+        f"label={action.image_label}; "
+        f"target_model={action.target_model}; "
+        f"target_key={action.target_key}; "
+        f"partner_id={action.partner_id}; "
+        f"filename={filename}; "
+        f"source={source}; "
+        f"reason={exc}"
+    )
 
 
 @app.get("/mavuno/health", response_model=MavunoHealthResponse)

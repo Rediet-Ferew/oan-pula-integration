@@ -4,6 +4,8 @@ import unittest
 from types import SimpleNamespace
 
 from mavuno_import_api import main
+from mavuno_import_api.database import ImageActionRecord
+from mavuno_import_api.import_processor import _format_image_action_error
 from mavuno_import_api.schemas import MavunoBatchImportRequest
 
 
@@ -69,6 +71,29 @@ class AsyncImportQueueTests(unittest.TestCase):
         self.assertEqual(response.failed, 0)
         self.assertEqual(response.chunks[0].results[0].status, "queued")
         self.assertEqual(response.chunks[0].results[0].intake_id, 1)
+
+    def test_image_action_error_includes_attach_context(self):
+        action = ImageActionRecord(
+            id=12,
+            partner_id=34,
+            target_model="g2p_land_information",
+            target_key="LAND-1",
+            image_label="land_certificate",
+            image_payload={
+                "filename": "certificate.jpg",
+                "url": "https://example.test/certificate.jpg",
+            },
+        )
+
+        message = _format_image_action_error(action, RuntimeError("Odoo XML-RPC failed"))
+
+        self.assertIn("Image processing failed during attach", message)
+        self.assertIn("action_id=12", message)
+        self.assertIn("label=land_certificate", message)
+        self.assertIn("target_key=LAND-1", message)
+        self.assertIn("partner_id=34", message)
+        self.assertIn("filename=certificate.jpg", message)
+        self.assertIn("reason=Odoo XML-RPC failed", message)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,10 @@ _LOG_HTTP_ERROR_BODY_BYTES = 4096
 logger = logging.getLogger(__name__)
 
 
+class ImageProcessingError(ValueError):
+    """Raised when an image reference cannot be fetched or converted."""
+
+
 def enrich_payload_images(
     payload: dict[str, Any],
     *,
@@ -31,7 +35,16 @@ def enrich_payload_images(
         url = image.get("url")
         if not url:
             continue
-        image.update(_image_reference_to_base64(url, timeout_seconds=timeout_seconds, max_bytes=max_bytes))
+        label = image.get("label") or "survey_image"
+        image.update(
+            _image_reference_to_base64_with_context(
+                url,
+                timeout_seconds=timeout_seconds,
+                max_bytes=max_bytes,
+                image_label=str(label),
+                location="survey_images",
+            )
+        )
 
     _enrich_farmer_land_images(enriched.get("farmer") or enriched.get("primary_farmer"), timeout_seconds, max_bytes)
     for farmer in enriched.get("additional_farmers") or []:
@@ -88,14 +101,50 @@ def _enrich_farmer_land_images(farmer: Any, timeout_seconds: int, max_bytes: int
             url = certificate.get("url")
             if url and not certificate.get("data_base64"):
                 certificate.update(
-                    _image_reference_to_base64(url, timeout_seconds=timeout_seconds, max_bytes=max_bytes)
+                    _image_reference_to_base64_with_context(
+                        url,
+                        timeout_seconds=timeout_seconds,
+                        max_bytes=max_bytes,
+                        image_label="land_certificate",
+                        location="farmer.production.land_information",
+                        land_id=land.get("land_id"),
+                    )
                 )
         elif certificate:
-            land["land_certificate_image"] = _image_reference_to_base64(
+            land["land_certificate_image"] = _image_reference_to_base64_with_context(
                 certificate,
                 timeout_seconds=timeout_seconds,
                 max_bytes=max_bytes,
+                image_label="land_certificate",
+                location="farmer.production.land_information",
+                land_id=land.get("land_id"),
             )
+
+
+def _image_reference_to_base64_with_context(
+    reference: str,
+    *,
+    timeout_seconds: int,
+    max_bytes: int,
+    image_label: str,
+    location: str,
+    land_id: Any = None,
+) -> dict[str, str]:
+    try:
+        return _image_reference_to_base64(reference, timeout_seconds=timeout_seconds, max_bytes=max_bytes)
+    except ImageProcessingError:
+        raise
+    except Exception as exc:
+        message = _format_image_error(
+            stage="fetch",
+            image_label=image_label,
+            location=location,
+            reference=reference,
+            land_id=land_id,
+            cause=exc,
+        )
+        logger.exception(message)
+        raise ImageProcessingError(message) from exc
 
 
 def _image_reference_to_base64(reference: str, *, timeout_seconds: int, max_bytes: int) -> dict[str, str]:
@@ -126,6 +175,37 @@ def _image_reference_to_base64(reference: str, *, timeout_seconds: int, max_byte
         "content_type": content_type,
         "data_base64": base64.b64encode(body).decode("ascii"),
     }
+
+
+def _format_image_error(
+    *,
+    stage: str,
+    image_label: str,
+    location: str,
+    reference: Any,
+    cause: Exception,
+    land_id: Any = None,
+) -> str:
+    parts = [
+        f"Image processing failed during {stage}",
+        f"label={image_label}",
+        f"location={location}",
+    ]
+    if land_id:
+        parts.append(f"land_id={land_id}")
+    parts.append(f"source={_safe_reference(reference)}")
+    parts.append(f"reason={cause}")
+    return "; ".join(parts)
+
+
+def _safe_reference(reference: Any) -> str:
+    text = str(reference)
+    if text.startswith("data:"):
+        header = text.split(",", 1)[0]
+        return f"{header},<base64 omitted>"
+    if len(text) > 300:
+        return f"{text[:300]}...<truncated>"
+    return text
 
 
 def _log_http_error(reference: str, exc: HTTPError) -> None:
