@@ -73,6 +73,16 @@ class OdooDirectDatabase:
                                 f"import skipped for {finalized_ack_id}."
                             ),
                         )
+                    if partner_id is not None and helper.partner_import_source(partner_id) == "odk":
+                        partner_name = helper.partner_name(partner_id)
+                        connection.commit()
+                        return DirectImportResult(
+                            partner_id=partner_id,
+                            partner_name=partner_name,
+                            created=False,
+                            skipped=True,
+                            reason="Existing partner matched with ODK import source; Mavuno update skipped.",
+                        )
                     if partner_id is None:
                         partner_id = helper.create_partner(payload)
                     elif not allow_updates:
@@ -306,6 +316,19 @@ class _Writer:
         self.cursor.execute("SELECT name FROM res_partner WHERE id = %s", (partner_id,))
         row = self.cursor.fetchone()
         return row[0] if row else None
+
+    def partner_import_source(self, partner_id: int) -> str | None:
+        self.cursor.execute(
+            """
+            SELECT lower(coalesce(src.code, src.name, partner.source))
+            FROM res_partner partner
+            LEFT JOIN g2p_import_source src ON src.id = partner.rec_import_source
+            WHERE partner.id = %s
+            """,
+            (partner_id,),
+        )
+        row = self.cursor.fetchone()
+        return row[0] if row and row[0] else None
 
     def create_partner(self, payload: dict[str, Any]) -> int:
         values = self._partner_values(payload)

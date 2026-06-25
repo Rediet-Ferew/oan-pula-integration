@@ -309,6 +309,19 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         queried_types = [params[0] for _, params in cursor.queries]
         self.assertNotIn("Farmer ODK ACK ID", queried_types)
 
+    def test_partner_import_source_reads_lowercase_source_code(self):
+        class _SourceCursor(_FakeCursor):
+            def fetchone(self):
+                if "g2p_import_source" in self.query:
+                    return ("odk",)
+                return super().fetchone()
+
+        cursor = _SourceCursor()
+        writer = _Writer(cursor)
+
+        self.assertEqual(writer.partner_import_source(63), "odk")
+        self.assertIn("partner.rec_import_source", cursor.query)
+
     def test_upsert_ids_does_not_write_farmer_odk_ack_id_for_mavuno_source(self):
         cursor = _FakeCursor()
         writer = _Writer(cursor)
@@ -450,6 +463,84 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         self.assertFalse(result.created)
         self.assertEqual(result.partner_id, 63)
         self.assertEqual(result.partner_name, "LINK PATH FARMER")
+
+    def test_direct_import_skips_existing_odk_source_partner(self):
+        class _Connection:
+            def __init__(self):
+                self.cursor_instance = _Cursor()
+                self.committed = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def cursor(self):
+                return self.cursor_instance
+
+            def commit(self):
+                self.committed = True
+
+            def rollback(self):
+                pass
+
+        class _Cursor:
+            def __init__(self):
+                self.query = ""
+                self.params = None
+                self.queries = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def execute(self, query, params=None):
+                self.query = query
+                self.params = params
+                self.queries.append(query)
+
+            def fetchone(self):
+                if "reg.value ~" in self.query:
+                    return None
+                if "FROM g2p_reg_id" in self.query:
+                    return (63,)
+                if "g2p_import_source" in self.query:
+                    return ("odk",)
+                if "FROM res_partner" in self.query:
+                    return ("ODK SOURCE FARMER",)
+                return None
+
+        from mavuno_import_api.odoo_direct_db import OdooDirectDatabase
+
+        database = OdooDirectDatabase.__new__(OdooDirectDatabase)
+        database.settings = None
+        connection = _Connection()
+        database._connect = lambda: connection
+
+        result = database.import_farmer(
+            {
+                "given_name": "SHOULD",
+                "family_name": "SKIP",
+                "uid": "1618 4959 3103",
+                "data_enumerator_name": "Enumerator One",
+                "odk_submission_date": "2026-06-22T10:00:00Z",
+                "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
+                "mavuno_source_metadata": {"farm_id": "ET-odk-source-farm"},
+            },
+            allow_updates=True,
+        )
+
+        self.assertTrue(connection.committed)
+        self.assertTrue(result.skipped)
+        self.assertFalse(result.created)
+        self.assertEqual(result.partner_id, 63)
+        self.assertEqual(result.partner_name, "ODK SOURCE FARMER")
+        self.assertIn("ODK import source", result.reason)
+        self.assertFalse(any("UPDATE res_partner" in query for query in connection.cursor_instance.queries))
+        self.assertFalse(any("g2p_que_background_task" in query for query in connection.cursor_instance.queries))
 
     def test_direct_import_skips_existing_partner_with_finalized_farmer_odk_ack_id(self):
         class _Connection:
