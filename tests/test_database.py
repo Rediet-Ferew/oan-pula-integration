@@ -8,9 +8,13 @@ class _FakeCursor:
     def __init__(self):
         self.queries = []
         self.rowcount = 7
+        self.rows = []
 
     def execute(self, query, params=None):
         self.queries.append((query, params))
+
+    def fetchall(self):
+        return self.rows
 
 
 class _FakeConnection:
@@ -141,6 +145,66 @@ class DatabaseMappingTests(unittest.TestCase):
         self.assertIn("action.status IN ('success', 'skipped', 'failed')", queries)
         self.assertIn("NOT (action.image_payload ? '_cleanup')", queries)
         self.assertIn("raw_payload = jsonb_build_object", queries)
+        self.assertTrue(connection.committed)
+
+    def test_list_recoverable_image_actions_filters_failed_land_certificates(self):
+        settings = SimpleNamespace(
+            database_configured=True,
+            database_table="mavuno_import_records",
+            intake_table="mavuno_import_intake",
+            database_create_tables=True,
+        )
+        database = MavunoDatabase(settings)
+        connection = _FakeConnectionContext()
+        connection.cursor_instance.rows = [
+            (
+                12,
+                34,
+                "g2p_land_information",
+                "LAND-1",
+                "land_certificate",
+                {"filename": "cert.jpg", "content": "abc"},
+            )
+        ]
+        database._connect = lambda: connection
+
+        actions = database.list_recoverable_image_actions(
+            statuses=["failed"],
+            limit=10,
+            record_id="record-1",
+            partner_id=34,
+        )
+
+        query, params = next(
+            (query, params)
+            for query, params in connection.cursor_instance.queries
+            if "FROM" in query and "mavuno_import_image_actions" in query
+        )
+        self.assertIn("status = ANY", query)
+        self.assertIn("target_model = 'g2p_land_information'", query)
+        self.assertIn("image_label = 'land_certificate'", query)
+        self.assertIn("record_id = %(record_id)s", query)
+        self.assertEqual(params["statuses"], ["failed"])
+        self.assertEqual(params["record_id"], "record-1")
+        self.assertEqual(params["partner_id"], 34)
+        self.assertEqual(actions[0].id, 12)
+        self.assertEqual(actions[0].target_key, "LAND-1")
+
+    def test_delete_image_action_deletes_by_id(self):
+        settings = SimpleNamespace(
+            database_configured=True,
+            database_table="mavuno_import_records",
+            intake_table="mavuno_import_intake",
+            database_create_tables=True,
+        )
+        database = MavunoDatabase(settings)
+        connection = _FakeConnectionContext()
+        database._connect = lambda: connection
+
+        database.delete_image_action(12)
+
+        self.assertIn("DELETE FROM", connection.cursor_instance.queries[0][0])
+        self.assertEqual(connection.cursor_instance.queries[0][1], (12,))
         self.assertTrue(connection.committed)
 
 

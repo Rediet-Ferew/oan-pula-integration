@@ -17,6 +17,7 @@ dependencies = [
 
 [project.scripts]
 mavuno-import-api = "mavuno_import_api.main:run"
+mavuno-retry-failed-images = "mavuno_import_api.retry_failed_images:main"
 
 [dependency-groups]
 dev = []

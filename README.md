@@ -42,6 +42,10 @@ the runtime values in `.env`, which is loaded by `docker-compose.yml`.
 - `MAVUNO_IMPORT_ALLOW_UPDATES`: when `true`, `odoo_direct` updates existing
   matched partners. When `false`, matched existing partners are not updated; the
   incoming record is stored in `mavuno_import_skipped_updates`.
+- `MAVUNO_IMPORT_UPDATE_FIELDS`: existing-partner update allowlist. Use `all`
+  for full upsert, or comma/semicolon-separated groups and fields such as
+  `names,phones,location,land,crops,livestock,many2many,family_name`. Creates
+  always use the full payload.
 - `MAVUNO_ASYNC_IMPORT_ENABLED`: when `true`, the API stores incoming records in
   `mavuno_import_intake` as `queued` and Celery workers push them to the target
   database in the background.
@@ -51,6 +55,25 @@ the runtime values in `.env`, which is loaded by `docker-compose.yml`.
 - `MAVUNO_IMAGE_FETCH_ENABLED`: convert image URLs to base64 before mapping, default `true`
 - `MAVUNO_IMAGE_FETCH_TIMEOUT_SECONDS`: image download timeout, default `20`
 - `MAVUNO_IMAGE_FETCH_MAX_BYTES`: maximum image size in bytes, default `10485760`
+- `MAVUNO_IMAGE_RETRY_CACHE_ENABLED`: when `true`, cache fetched land certificate
+  images on the VM filesystem for retry, default `false`
+- `MAVUNO_IMAGE_RETRY_CACHE_ROOT`: retry cache root folder, default
+  `/data/mavuno-image-retry-cache`
+- `MAVUNO_IMAGE_RETRY_CACHE_KEEP_SUCCESSFUL`: keep cached files after successful
+  Odoo attachment, default `false`
+- `MAVUNO_LAND_CERTIFICATE_VM_STORAGE_ENABLED`: when `true`, save land
+  certificate images directly to a VM folder and skip Odoo `storage.file`
+  attachment, default `false`
+- `MAVUNO_LAND_CERTIFICATE_VM_STORAGE_ROOT`: VM folder for direct land
+  certificate storage, default `/data/mavuno-land-certificates`
+- `MAVUNO_IMAGE_LOCAL_STORAGE_MIN_FREE_BYTES`: fail local image writes that
+  would leave less than this many free bytes, default `1073741824`
+- `MAVUNO_IMAGE_LOCAL_STORAGE_MIN_FREE_INODES`: fail local image writes that
+  would leave less than this many free inodes, default `10000`
+- `MAVUNO_IMAGE_LOCAL_STORAGE_ALERT_DISK_PERCENT`: log a warning when local
+  image storage disk usage reaches this percent, default `80`
+- `MAVUNO_IMAGE_LOCAL_STORAGE_ALERT_INODE_PERCENT`: log a warning when local
+  image storage inode usage reaches this percent, default `80`
 - `MAVUNO_IMPORT_XMLID`: importer XMLID, default `g2p_odk_importer_ati.fp_odk_import`
 - `MAVUNO_API_KEY`: optional API key. When set, protected endpoints require
   `X-Mavuno-Api-Key`.

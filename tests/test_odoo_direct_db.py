@@ -8,6 +8,7 @@ from mavuno_import_api.odoo_direct_db import (
     _Writer,
     _additional_info,
     _clean_base64,
+    _configured_update_fields,
     _format_uid,
     _ethiopian_to_gregorian,
     _gregorian_to_ethiopian,
@@ -80,6 +81,70 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
 
         psycopg.connect.assert_called_once_with("postgresql://odoo-db")
 
+    def test_import_farmer_rejects_missing_mavuno_farmer_id_before_connecting(self):
+        from mavuno_import_api.odoo_direct_db import OdooDirectDatabase
+
+        database = OdooDirectDatabase.__new__(OdooDirectDatabase)
+        database.settings = SimpleNamespace(odoo_database_configured=True)
+        database._connect = Mock(side_effect=AssertionError("should not connect"))
+
+        with self.assertRaisesRegex(ValueError, "Mavuno Farmer ID"):
+            database.import_farmer(
+                {
+                    "data_enumerator_name": "Enumerator One",
+                    "odk_submission_date": "2026-06-22T10:00:00Z",
+                    "given_name": "LINDA",
+                    "family_name": "JACKSON",
+                    "uid": "1618 4959 3103",
+                    "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
+                }
+            )
+
+        database._connect.assert_not_called()
+
+    def test_import_farmer_rejects_missing_national_id_before_connecting(self):
+        from mavuno_import_api.odoo_direct_db import OdooDirectDatabase
+
+        database = OdooDirectDatabase.__new__(OdooDirectDatabase)
+        database.settings = SimpleNamespace(odoo_database_configured=True)
+        database._connect = Mock(side_effect=AssertionError("should not connect"))
+
+        with self.assertRaisesRegex(ValueError, "UID, RID, or FAN"):
+            database.import_farmer(
+                {
+                    "mavuno_source_metadata": {"farm_id": "ET-test-farm"},
+                    "data_enumerator_name": "Enumerator One",
+                    "odk_submission_date": "2026-06-22T10:00:00Z",
+                    "given_name": "LINDA",
+                    "family_name": "JACKSON",
+                    "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
+                }
+            )
+
+        database._connect.assert_not_called()
+
+    def test_import_farmer_rejects_missing_phone_number_before_connecting(self):
+        from mavuno_import_api.odoo_direct_db import OdooDirectDatabase
+
+        database = OdooDirectDatabase.__new__(OdooDirectDatabase)
+        database.settings = SimpleNamespace(odoo_database_configured=True)
+        database._connect = Mock(side_effect=AssertionError("should not connect"))
+
+        with self.assertRaisesRegex(ValueError, "phone number"):
+            database.import_farmer(
+                {
+                    "mavuno_source_metadata": {"farm_id": "ET-test-farm"},
+                    "data_enumerator_name": "Enumerator One",
+                    "odk_submission_date": "2026-06-22T10:00:00Z",
+                    "given_name": "LINDA",
+                    "family_name": "JACKSON",
+                    "uid": "1618 4959 3103",
+                    "phone_ids": ["251941316475"],
+                }
+            )
+
+        database._connect.assert_not_called()
+
     def test_existing_land_certificate_land_ids_uses_matched_partner(self):
         class _Connection:
             def __init__(self):
@@ -130,6 +195,9 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
             {
                 "given_name": "LINK",
                 "family_name": "PATH",
+                "uid": "1618 4959 3103",
+                "data_enumerator_name": "Enumerator One",
+                "odk_submission_date": "2026-06-22T10:00:00Z",
                 "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
                 "mavuno_source_metadata": {"farm_id": "ET-existing-farm"},
                 "land_information_ids": [
@@ -260,6 +328,42 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         inserted_types = [params[1] for _, params in cursor.queries if params and len(params) > 1]
         self.assertNotIn("Farmer ODK ACK ID", inserted_types)
 
+    def test_enqueue_farmer_id_generation_creates_pending_task(self):
+        cursor = _FakeCursor()
+        writer = _Writer(cursor)
+
+        writer.enqueue_farmer_id_generation(10)
+
+        self.assertIn("FROM g2p_que_background_task", cursor.queries[0][0])
+        self.assertEqual(
+            cursor.queries[0][1],
+            (
+                "id_generation_request_worker",
+                '%"registrant_id": 10%',
+                '%"registrant_id":10%',
+            ),
+        )
+        self.assertIn("INSERT INTO g2p_que_background_task", cursor.queries[1][0])
+        self.assertEqual(cursor.queries[1][1][0], 0)
+        self.assertEqual(cursor.queries[1][1][1], "id_generation_request_worker")
+        self.assertEqual(cursor.queries[1][1][3], "PENDING")
+        self.assertIsNotNone(cursor.queries[1][1][4])
+
+    def test_enqueue_farmer_id_generation_skips_existing_task(self):
+        class _QueueCursor(_FakeCursor):
+            def fetchone(self):
+                if "FROM g2p_que_background_task" in self.query:
+                    return (22,)
+                return super().fetchone()
+
+        cursor = _QueueCursor()
+        writer = _Writer(cursor)
+
+        writer.enqueue_farmer_id_generation(10)
+
+        self.assertEqual(len(cursor.queries), 1)
+        self.assertIn("FROM g2p_que_background_task", cursor.queries[0][0])
+
     def test_upsert_ids_does_not_write_farmer_odk_ack_id_for_odk_source(self):
         cursor = _FakeCursor()
         writer = _Writer(cursor)
@@ -333,7 +437,10 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                 "family_name": "PATH",
                 "uid": "1618 4959 3103",
                 "odk_reference_id": "ET-existing",
-                "mavuno_source_metadata": {"sync_source": "odk"},
+                "data_enumerator_name": "Enumerator One",
+                "odk_submission_date": "2026-06-22T10:00:00Z",
+                "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
+                "mavuno_source_metadata": {"sync_source": "odk", "farm_id": "ET-existing-farm"},
             },
             allow_updates=False,
         )
@@ -403,6 +510,10 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                 "given_name": "SHOULD",
                 "family_name": "NOTUPDATE",
                 "uid": "1618 4959 3103",
+                "data_enumerator_name": "Enumerator One",
+                "odk_submission_date": "2026-06-22T10:00:00Z",
+                "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
+                "mavuno_source_metadata": {"farm_id": "ET-finalized-farm"},
             },
             allow_updates=True,
         )
@@ -426,6 +537,59 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         self.assertNotIn("gf_name_eng = %s", cursor.query)
         self.assertIn("family_name = %s", cursor.query)
         self.assertIn("MILLION", cursor.params)
+
+    def test_update_partner_respects_selected_update_fields(self):
+        cursor = _FakeCursor()
+        writer = _Writer(cursor)
+
+        writer.update_partner(
+            10,
+            _location_payload(given_name="HANA", family_name="MILLION", gender="female"),
+            update_fields={"given_name"},
+        )
+
+        self.assertIn("given_name = %s", cursor.query)
+        self.assertNotIn("family_name = %s", cursor.query)
+        self.assertNotIn("gender = %s", cursor.query)
+        self.assertIn("HANA", cursor.params)
+
+    def test_update_partner_supports_selected_update_field_groups(self):
+        cursor = _FakeCursor()
+        writer = _Writer(cursor)
+
+        writer.update_partner(
+            10,
+            _location_payload(
+                given_name="HANA",
+                family_name="MILLION",
+                phone_ids=[{"phone_no": "251900000001", "phone_type": "mobile"}],
+            ),
+            update_fields={"phones"},
+        )
+
+        self.assertNotIn("given_name = %s", cursor.query)
+        self.assertNotIn("family_name = %s", cursor.query)
+        self.assertIn("phone = %s", cursor.query)
+        self.assertIn("mobile = %s", cursor.query)
+
+    def test_update_partner_skips_partner_update_when_no_partner_fields_are_allowed(self):
+        cursor = _FakeCursor()
+        writer = _Writer(cursor)
+
+        writer.update_partner(
+            10,
+            _location_payload(given_name="HANA", family_name="MILLION"),
+            update_fields={"land"},
+        )
+
+        self.assertNotIn("UPDATE res_partner", getattr(cursor, "query", ""))
+
+    def test_configured_update_fields_parses_all_and_lists(self):
+        self.assertIsNone(_configured_update_fields(SimpleNamespace(import_update_fields="all")))
+        self.assertEqual(
+            _configured_update_fields(SimpleNamespace(import_update_fields="family_name; phones, land")),
+            {"family_name", "phones", "land"},
+        )
 
     def test_upsert_land_does_not_replace_existing_values_with_empty_values(self):
         cursor = _FakeCursor(rowcount=1)
@@ -569,6 +733,9 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
 
     def test_validate_farmer_payload_formats_uid_in_place(self):
         payload = {
+            "mavuno_source_metadata": {"farm_id": "ET-test-farm"},
+            "data_enumerator_name": "Enumerator One",
+            "odk_submission_date": "2026-06-22T10:00:00Z",
             "given_name": "LINDA",
             "family_name": "JACKSON",
             "uid": "161849593103",
@@ -579,13 +746,83 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
 
         self.assertEqual(payload["uid"], "1618 4959 3103")
 
-    def test_validate_farmer_payload_requires_phone_type(self):
-        with self.assertRaises(ValueError):
+    def test_validate_farmer_payload_requires_uid_rid_or_fan(self):
+        with self.assertRaisesRegex(ValueError, "UID, RID, or FAN"):
             _validate_farmer_payload(
                 {
+                    "mavuno_source_metadata": {"farm_id": "ET-test-farm"},
+                    "data_enumerator_name": "Enumerator One",
+                    "odk_submission_date": "2026-06-22T10:00:00Z",
                     "given_name": "LINDA",
                     "family_name": "JACKSON",
+                    "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
+                }
+            )
+
+    def test_validate_farmer_payload_requires_phone_number(self):
+        with self.assertRaisesRegex(ValueError, "phone number"):
+            _validate_farmer_payload(
+                {
+                    "mavuno_source_metadata": {"farm_id": "ET-test-farm"},
+                    "data_enumerator_name": "Enumerator One",
+                    "odk_submission_date": "2026-06-22T10:00:00Z",
+                    "given_name": "LINDA",
+                    "family_name": "JACKSON",
+                    "uid": "1618 4959 3103",
+                }
+            )
+
+    def test_validate_farmer_payload_requires_phone_type(self):
+        with self.assertRaisesRegex(ValueError, "phone_type"):
+            _validate_farmer_payload(
+                {
+                    "mavuno_source_metadata": {"farm_id": "ET-test-farm"},
+                    "data_enumerator_name": "Enumerator One",
+                    "odk_submission_date": "2026-06-22T10:00:00Z",
+                    "given_name": "LINDA",
+                    "family_name": "JACKSON",
+                    "uid": "1618 4959 3103",
                     "phone_ids": [{"phone_no": "251941316475"}],
+                }
+            )
+
+    def test_validate_farmer_payload_requires_mavuno_farmer_id(self):
+        with self.assertRaisesRegex(ValueError, "Mavuno Farmer ID"):
+            _validate_farmer_payload(
+                {
+                    "data_enumerator_name": "Enumerator One",
+                    "odk_submission_date": "2026-06-22T10:00:00Z",
+                    "given_name": "LINDA",
+                    "family_name": "JACKSON",
+                    "uid": "1618 4959 3103",
+                    "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
+                }
+            )
+
+    def test_validate_farmer_payload_requires_enumerator_name(self):
+        with self.assertRaisesRegex(ValueError, "data_enumerator_name"):
+            _validate_farmer_payload(
+                {
+                    "mavuno_source_metadata": {"farm_id": "ET-test-farm"},
+                    "odk_submission_date": "2026-06-22T10:00:00Z",
+                    "given_name": "LINDA",
+                    "family_name": "JACKSON",
+                    "uid": "1618 4959 3103",
+                    "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
+                }
+            )
+
+    def test_validate_farmer_payload_requires_valid_data_collection_date(self):
+        with self.assertRaisesRegex(ValueError, "Data collection date"):
+            _validate_farmer_payload(
+                {
+                    "mavuno_source_metadata": {"farm_id": "ET-test-farm"},
+                    "data_enumerator_name": "Enumerator One",
+                    "odk_submission_date": "not-a-date",
+                    "given_name": "LINDA",
+                    "family_name": "JACKSON",
+                    "uid": "1618 4959 3103",
+                    "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
                 }
             )
 

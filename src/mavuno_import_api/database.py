@@ -53,6 +53,10 @@ class ImageActionRecord:
     target_key: str | None
     image_label: str
     image_payload: dict[str, Any]
+    local_relative_path: str | None = None
+    local_file_size: int | None = None
+    local_checksum: str | None = None
+    local_content_type: str | None = None
 
 
 class MavunoDatabase:
@@ -250,6 +254,10 @@ class MavunoDatabase:
                         filename TEXT,
                         content_type TEXT,
                         image_payload JSONB NOT NULL,
+                        local_relative_path TEXT,
+                        local_file_size BIGINT,
+                        local_checksum TEXT,
+                        local_content_type TEXT,
                         status TEXT NOT NULL DEFAULT 'queued',
                         storage_file_id BIGINT,
                         error TEXT,
@@ -257,6 +265,30 @@ class MavunoDatabase:
                         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                         processed_at TIMESTAMPTZ
                     )
+                    """
+                )
+                cursor.execute(
+                    f"""
+                    ALTER TABLE {self.image_action_table}
+                    ADD COLUMN IF NOT EXISTS local_relative_path TEXT
+                    """
+                )
+                cursor.execute(
+                    f"""
+                    ALTER TABLE {self.image_action_table}
+                    ADD COLUMN IF NOT EXISTS local_file_size BIGINT
+                    """
+                )
+                cursor.execute(
+                    f"""
+                    ALTER TABLE {self.image_action_table}
+                    ADD COLUMN IF NOT EXISTS local_checksum TEXT
+                    """
+                )
+                cursor.execute(
+                    f"""
+                    ALTER TABLE {self.image_action_table}
+                    ADD COLUMN IF NOT EXISTS local_content_type TEXT
                     """
                 )
                 cursor.execute(
@@ -295,6 +327,10 @@ class MavunoDatabase:
         self.ensure_image_action_schema()
         filename = image_payload.get("filename")
         content_type = image_payload.get("content_type")
+        local_relative_path = image_payload.get("local_relative_path")
+        local_file_size = image_payload.get("local_file_size")
+        local_checksum = image_payload.get("local_checksum")
+        local_content_type = image_payload.get("local_content_type")
 
         with self._connect() as connection:
             with connection.cursor() as cursor:
@@ -311,6 +347,10 @@ class MavunoDatabase:
                         filename,
                         content_type,
                         image_payload,
+                        local_relative_path,
+                        local_file_size,
+                        local_checksum,
+                        local_content_type,
                         status
                     )
                     VALUES (
@@ -324,9 +364,14 @@ class MavunoDatabase:
                         %(filename)s,
                         %(content_type)s,
                         %(image_payload)s::jsonb,
+                        %(local_relative_path)s,
+                        %(local_file_size)s,
+                        %(local_checksum)s,
+                        %(local_content_type)s,
                         %(status)s
                     )
-                    RETURNING id, partner_id, target_model, target_key, image_label, image_payload
+                    RETURNING id, partner_id, target_model, target_key, image_label, image_payload,
+                              local_relative_path, local_file_size, local_checksum, local_content_type
                     """,
                     {
                         "batch_reference": batch_reference,
@@ -339,6 +384,10 @@ class MavunoDatabase:
                         "filename": filename,
                         "content_type": content_type,
                         "image_payload": json.dumps(image_payload),
+                        "local_relative_path": local_relative_path,
+                        "local_file_size": local_file_size,
+                        "local_checksum": local_checksum,
+                        "local_content_type": local_content_type,
                         "status": status,
                     },
                 )
@@ -352,6 +401,10 @@ class MavunoDatabase:
             target_key=row[3],
             image_label=row[4],
             image_payload=row[5],
+            local_relative_path=row[6],
+            local_file_size=row[7],
+            local_checksum=row[8],
+            local_content_type=row[9],
         )
 
     def update_image_action(
@@ -382,6 +435,78 @@ class MavunoDatabase:
                     },
                 )
             connection.commit()
+
+    def delete_image_action(self, action_id: int) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"DELETE FROM {self.image_action_table} WHERE id = %s",
+                    (action_id,),
+                )
+            connection.commit()
+
+    def list_recoverable_image_actions(
+        self,
+        *,
+        statuses: list[str],
+        limit: int,
+        record_id: str | None = None,
+        partner_id: int | None = None,
+    ) -> list[ImageActionRecord]:
+        self.ensure_image_action_schema()
+        if not statuses:
+            return []
+        limit = max(1, limit)
+        filters = [
+            "status = ANY(%(statuses)s)",
+            "target_model = 'g2p_land_information'",
+            "image_label = 'land_certificate'",
+            "partner_id IS NOT NULL",
+            "target_key IS NOT NULL",
+            "image_payload IS NOT NULL",
+            "NOT (image_payload ? '_cleanup')",
+        ]
+        params: dict[str, Any] = {
+            "statuses": statuses,
+            "limit": limit,
+        }
+        if record_id:
+            filters.append("record_id = %(record_id)s")
+            params["record_id"] = record_id
+        if partner_id:
+            filters.append("partner_id = %(partner_id)s")
+            params["partner_id"] = partner_id
+
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    SELECT id, partner_id, target_model, target_key, image_label, image_payload,
+                           local_relative_path, local_file_size, local_checksum, local_content_type
+                    FROM {self.image_action_table}
+                    WHERE {" AND ".join(filters)}
+                    ORDER BY id
+                    LIMIT %(limit)s
+                    """,
+                    params,
+                )
+                rows = cursor.fetchall()
+
+        return [
+            ImageActionRecord(
+                id=row[0],
+                partner_id=row[1],
+                target_model=row[2],
+                target_key=row[3],
+                image_label=row[4],
+                image_payload=row[5],
+                local_relative_path=_row_value(row, 6),
+                local_file_size=_row_value(row, 7),
+                local_checksum=_row_value(row, 8),
+                local_content_type=_row_value(row, 9),
+            )
+            for row in rows
+        ]
 
     def insert_skipped_update(
         self,
@@ -861,3 +986,7 @@ def _quote_identifier(identifier: str) -> str:
     if not _IDENTIFIER_RE.match(identifier):
         raise ValueError(f"Invalid database table name: {identifier}")
     return f'"{identifier}"'
+
+
+def _row_value(row: Any, index: int) -> Any:
+    return row[index] if len(row) > index else None

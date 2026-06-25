@@ -8,6 +8,12 @@ import logging
 from .config import Settings, get_settings
 from .database import ImageActionRecord, MavunoDatabase
 from .image_payload import enrich_payload_images, remove_existing_land_certificate_images
+from .image_storage import (
+    cache_land_certificate_for_retry,
+    cleanup_cached_image,
+    land_certificate_uses_vm_storage,
+    payload_with_cached_image,
+)
 from .odoo_direct_db import OdooDirectDatabase, _land_certificate_payload
 from .payload_mapper import normalize_batch_record
 from .retry_policy import is_retryable_error, retry_delay_seconds
@@ -113,6 +119,7 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
 
             queued_actions = _queue_image_actions(
                 database,
+                settings=settings,
                 batch_reference=intake.batch_reference,
                 record_id=intake.record_id,
                 intake_id=intake_id,
@@ -123,6 +130,7 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
                 queued_actions,
                 database=database,
                 direct_database=direct_database,
+                settings=settings,
             )
             image_error_summary = _image_error_summary(image_counts["errors"])
             database.update_intake_record(
@@ -242,6 +250,7 @@ def _image_has_content(image: dict[str, Any]) -> bool:
 def _queue_image_actions(
     database: MavunoDatabase,
     *,
+    settings: Settings,
     batch_reference: str | None,
     record_id: str | None,
     intake_id: int | None,
@@ -249,12 +258,19 @@ def _queue_image_actions(
     mapped_payload: dict[str, Any],
 ) -> list[ImageActionRecord]:
     actions = []
+    farmer_id = _farmer_id_for_cache(mapped_payload, record_id)
 
     for item in mapped_payload.get("land_information_ids") or []:
         certificate = _land_certificate_payload(item)
         if not certificate:
             continue
         land_id = item.get("land_id") or item.get("hh_member_land_id")
+        certificate = cache_land_certificate_for_retry(
+            settings,
+            farmer_id=farmer_id,
+            land_id=land_id,
+            certificate=certificate,
+        )
         actions.append(
             database.insert_image_action(
                 batch_reference=batch_reference,
@@ -293,6 +309,7 @@ def _process_image_actions(
     *,
     database: MavunoDatabase,
     direct_database: OdooDirectDatabase,
+    settings: Settings,
 ) -> dict[str, Any]:
     counts: dict[str, Any] = {"processed": 0, "pending": 0, "skipped": 0, "failed": 0, "errors": []}
 
@@ -301,16 +318,22 @@ def _process_image_actions(
             if action.target_model == "g2p_land_information" and action.image_label == "land_certificate":
                 if action.partner_id is None:
                     raise ValueError("Image action is missing partner_id.")
+                if land_certificate_uses_vm_storage(settings):
+                    database.update_image_action(action.id, status="success")
+                    counts["processed"] += 1
+                    continue
+                certificate = payload_with_cached_image(settings, action.image_payload)
                 result = direct_database.attach_land_certificate_image(
                     partner_id=action.partner_id,
                     land_id=action.target_key,
-                    certificate=action.image_payload,
+                    certificate=certificate,
                 )
                 database.update_image_action(
                     action.id,
                     status="success",
                     storage_file_id=result.storage_file_id,
                 )
+                cleanup_cached_image(settings, action.image_payload)
                 counts["processed"] += 1
                 continue
 
@@ -331,6 +354,11 @@ def _process_image_actions(
             counts["errors"],
         )
     return counts
+
+
+def _farmer_id_for_cache(mapped_payload: dict[str, Any], record_id: str | None) -> str | None:
+    metadata = mapped_payload.get("mavuno_source_metadata") or {}
+    return metadata.get("farm_id") or mapped_payload.get("odk_reference_id") or record_id
 
 
 def _image_error_summary(errors: list[str]) -> str | None:

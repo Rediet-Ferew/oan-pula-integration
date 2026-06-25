@@ -17,6 +17,13 @@ def _env_int(name: str, default: int) -> int:
     return int(value)
 
 
+def _env_float(name: str, default: float) -> float:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return float(value)
+
+
 @dataclass(frozen=True)
 class Settings:
     mavuno_import_xmlid: str
@@ -28,6 +35,7 @@ class Settings:
     auth_required: bool
     import_write_target: str
     import_allow_updates: bool
+    import_update_fields: str
     import_retry_enabled: bool
     import_max_retries: int
     import_retry_backoff_seconds: int
@@ -41,6 +49,15 @@ class Settings:
     image_fetch_enabled: bool
     image_fetch_timeout_seconds: int
     image_fetch_max_bytes: int
+    image_retry_cache_enabled: bool
+    image_retry_cache_root: str
+    image_retry_cache_keep_successful: bool
+    land_certificate_vm_storage_enabled: bool
+    land_certificate_vm_storage_root: str
+    image_local_storage_min_free_bytes: int
+    image_local_storage_min_free_inodes: int
+    image_local_storage_alert_disk_percent: float
+    image_local_storage_alert_inode_percent: float
     intake_enabled: bool
     intake_table: str
     database_url: str
@@ -100,6 +117,7 @@ def get_settings() -> Settings:
         auth_required=_env_bool("MAVUNO_AUTH_REQUIRED", False),
         import_write_target=os.getenv("MAVUNO_IMPORT_WRITE_TARGET", "staging").strip().lower(),
         import_allow_updates=_env_bool("MAVUNO_IMPORT_ALLOW_UPDATES", True),
+        import_update_fields=os.getenv("MAVUNO_IMPORT_UPDATE_FIELDS", "all").strip(),
         import_retry_enabled=_env_bool("MAVUNO_IMPORT_RETRY_ENABLED", True),
         import_max_retries=_env_int("MAVUNO_IMPORT_MAX_RETRIES", 3),
         import_retry_backoff_seconds=_env_int("MAVUNO_IMPORT_RETRY_BACKOFF_SECONDS", 30),
@@ -113,6 +131,18 @@ def get_settings() -> Settings:
         image_fetch_enabled=_env_bool("MAVUNO_IMAGE_FETCH_ENABLED", True),
         image_fetch_timeout_seconds=_env_int("MAVUNO_IMAGE_FETCH_TIMEOUT_SECONDS", 20),
         image_fetch_max_bytes=_env_int("MAVUNO_IMAGE_FETCH_MAX_BYTES", 10 * 1024 * 1024),
+        image_retry_cache_enabled=_env_bool("MAVUNO_IMAGE_RETRY_CACHE_ENABLED", False),
+        image_retry_cache_root=os.getenv("MAVUNO_IMAGE_RETRY_CACHE_ROOT", "/data/mavuno-image-retry-cache"),
+        image_retry_cache_keep_successful=_env_bool("MAVUNO_IMAGE_RETRY_CACHE_KEEP_SUCCESSFUL", False),
+        land_certificate_vm_storage_enabled=_env_bool("MAVUNO_LAND_CERTIFICATE_VM_STORAGE_ENABLED", False),
+        land_certificate_vm_storage_root=os.getenv(
+            "MAVUNO_LAND_CERTIFICATE_VM_STORAGE_ROOT",
+            "/data/mavuno-land-certificates",
+        ),
+        image_local_storage_min_free_bytes=_env_int("MAVUNO_IMAGE_LOCAL_STORAGE_MIN_FREE_BYTES", 1024 * 1024 * 1024),
+        image_local_storage_min_free_inodes=_env_int("MAVUNO_IMAGE_LOCAL_STORAGE_MIN_FREE_INODES", 10000),
+        image_local_storage_alert_disk_percent=_env_float("MAVUNO_IMAGE_LOCAL_STORAGE_ALERT_DISK_PERCENT", 80.0),
+        image_local_storage_alert_inode_percent=_env_float("MAVUNO_IMAGE_LOCAL_STORAGE_ALERT_INODE_PERCENT", 80.0),
         intake_enabled=_env_bool("MAVUNO_INTAKE_ENABLED", True),
         intake_table=os.getenv("MAVUNO_INTAKE_TABLE", "mavuno_import_intake"),
         database_url=database_url,

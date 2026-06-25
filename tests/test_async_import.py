@@ -13,6 +13,7 @@ class _FakeDatabase:
     def __init__(self):
         self.inserted = []
         self.schema_ensured = False
+        self.updated_actions = []
 
     def ensure_intake_schema(self):
         self.schema_ensured = True
@@ -20,6 +21,18 @@ class _FakeDatabase:
     def insert_intake_record(self, **kwargs):
         self.inserted.append(kwargs)
         return SimpleNamespace(id=len(self.inserted))
+
+    def update_image_action(self, action_id, **kwargs):
+        self.updated_actions.append((action_id, kwargs))
+
+
+class _FakeOdoo:
+    def __init__(self):
+        self.attached = []
+
+    def attach_land_certificate_image(self, **kwargs):
+        self.attached.append(kwargs)
+        return SimpleNamespace(storage_file_id=99)
 
 
 class AsyncImportQueueTests(unittest.TestCase):
@@ -94,6 +107,26 @@ class AsyncImportQueueTests(unittest.TestCase):
         self.assertIn("partner_id=34", message)
         self.assertIn("filename=certificate.jpg", message)
         self.assertIn("reason=Odoo XML-RPC failed", message)
+
+    def test_vm_storage_mode_marks_land_certificate_action_success_without_odoo_attachment(self):
+        database = _FakeDatabase()
+        odoo = _FakeOdoo()
+        settings = SimpleNamespace(land_certificate_vm_storage_enabled=True)
+        action = ImageActionRecord(
+            id=12,
+            partner_id=34,
+            target_model="g2p_land_information",
+            target_key="LAND-1",
+            image_label="land_certificate",
+            image_payload={"filename": "certificate.jpg", "local_relative_path": "farmer/LAND-1.jpg"},
+        )
+
+        counts = main._process_image_actions([action], database=database, direct_database=odoo, settings=settings)
+
+        self.assertEqual(counts["processed"], 1)
+        self.assertEqual(odoo.attached, [])
+        self.assertEqual(database.updated_actions[0][0], 12)
+        self.assertEqual(database.updated_actions[0][1]["status"], "success")
 
     def test_image_error_summary_is_written_to_task_result_context(self):
         errors = [

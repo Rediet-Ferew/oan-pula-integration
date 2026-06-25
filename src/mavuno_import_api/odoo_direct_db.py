@@ -86,14 +86,30 @@ class OdooDirectDatabase:
                             reason="Existing partner matched; updates are disabled by MAVUNO_IMPORT_ALLOW_UPDATES=false.",
                         )
                     else:
-                        helper.update_partner(partner_id, payload)
+                        helper.update_partner(partner_id, payload, update_fields=_configured_update_fields(self.settings))
 
-                    helper.upsert_ids(partner_id, payload)
-                    helper.upsert_phones(partner_id, payload)
-                    helper.upsert_land(partner_id, payload.get("land_information_ids") or [], create_land_certificates=False)
-                    helper.upsert_crops(partner_id, payload.get("crop_information_ids") or [])
-                    helper.upsert_livestock(partner_id, payload.get("livestock_information_ids") or [])
-                    helper.replace_many2many(partner_id, payload)
+                    update_fields = None if created else _configured_update_fields(self.settings)
+                    if _should_update_section(update_fields, "ids", "uid", "rid", "fan", "mavuno_farmer_id"):
+                        helper.upsert_ids(partner_id, payload)
+                    if _should_update_section(update_fields, "phones", "phone", "mobile", "phone_ids", "has_personal_phone"):
+                        helper.upsert_phones(partner_id, payload)
+                    if _should_update_section(update_fields, "land", "land_information_ids"):
+                        helper.upsert_land(partner_id, payload.get("land_information_ids") or [], create_land_certificates=False)
+                    if _should_update_section(update_fields, "crops", "crop_information_ids"):
+                        helper.upsert_crops(partner_id, payload.get("crop_information_ids") or [])
+                    if _should_update_section(update_fields, "livestock", "livestock_information_ids"):
+                        helper.upsert_livestock(partner_id, payload.get("livestock_information_ids") or [])
+                    if _should_update_section(
+                        update_fields,
+                        "many2many",
+                        "hh_income_type",
+                        "type_of_machinery",
+                        "finance_accesses",
+                        "crop_water_sources",
+                        "livestock_water_sources",
+                    ):
+                        helper.replace_many2many(partner_id, payload)
+                    helper.enqueue_farmer_id_generation(partner_id)
 
                     cursor.execute("SELECT name FROM res_partner WHERE id = %s", (partner_id,))
                     row = cursor.fetchone()
@@ -310,11 +326,25 @@ class _Writer:
         )
         return partner_id
 
-    def update_partner(self, partner_id: int, payload: dict[str, Any]) -> None:
+    def update_partner(
+        self,
+        partner_id: int,
+        payload: dict[str, Any],
+        *,
+        update_fields: set[str] | None = None,
+    ) -> None:
         values = self._partner_values(payload)
         values.pop("create_date", None)
         values.pop("state", None)
+        if update_fields is not None:
+            values = {
+                column: value
+                for column, value in values.items()
+                if _should_update_field(update_fields, column)
+            }
         values = {column: value for column, value in values.items() if _has_value(value)}
+        if not values:
+            return
         values["write_date"] = datetime.utcnow()
         assignments = [f"{column} = %s" for column in values]
         self.cursor.execute(
@@ -447,6 +477,44 @@ class _Writer:
                     phone_type,
                 ),
             )
+
+    def enqueue_farmer_id_generation(self, partner_id: int) -> None:
+        payload = {"registrant_id": partner_id}
+        self.cursor.execute(
+            """
+            SELECT id
+            FROM g2p_que_background_task
+            WHERE worker_type = %s
+              AND (
+                worker_payload::text ILIKE %s
+                OR worker_payload::text ILIKE %s
+              )
+            LIMIT 1
+            """,
+            (
+                "id_generation_request_worker",
+                f'%"registrant_id": {partner_id}%',
+                f'%"registrant_id":{partner_id}%',
+            ),
+        )
+        if self.cursor.fetchone():
+            return
+        now = datetime.utcnow()
+        self.cursor.execute(
+            """
+            INSERT INTO g2p_que_background_task (
+                number_of_attempts,
+                worker_type,
+                worker_payload,
+                task_status,
+                queued_datetime,
+                create_date,
+                write_date
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """,
+            (0, "id_generation_request_worker", _jsonb(payload), "PENDING", now, now, now),
+        )
 
     def upsert_land(self, partner_id: int, items: list[dict[str, Any]], *, create_land_certificates: bool = True) -> None:
         for item in items:
@@ -883,6 +951,15 @@ class _Writer:
 
 
 def _validate_farmer_payload(payload: dict[str, Any]) -> None:
+    if not _mavuno_farm_id(payload):
+        raise ValueError("Farmer payload must include Mavuno Farmer ID in mavuno_source_metadata.farm_id.")
+    if not _clean_text(payload.get("data_enumerator_name")):
+        raise ValueError("Farmer payload must include data_enumerator_name.")
+    collection_date = payload.get("odk_submission_date") or payload.get("submission_time")
+    if not _clean_text(collection_date):
+        raise ValueError("Farmer payload must include data collection date in odk_submission_date or submission_time.")
+    if _parse_date(collection_date) is None:
+        raise ValueError(f"Data collection date must be a valid ISO date/datetime: {collection_date}")
     if not _clean_text(payload.get("given_name")) or not _clean_text(payload.get("family_name")):
         raise ValueError("Farmer payload must include given_name and family_name.")
     uid = payload.get("uid")
@@ -894,9 +971,82 @@ def _validate_farmer_payload(payload: dict[str, Any]) -> None:
         payload["uid"] = formatted
     if rid and not _RID_RE.match(str(rid)):
         raise ValueError(f"RID must be exactly 29 digits: {rid}")
-    for phone in payload.get("phone_ids") or []:
+    phones = [phone for phone in payload.get("phone_ids") or [] if isinstance(phone, dict)]
+    if not any(_clean_text(phone.get("phone_no")) for phone in phones):
+        raise ValueError("Farmer payload must include at least one phone number in phone_ids.")
+    for phone in phones:
         if phone.get("phone_no") and not phone.get("phone_type"):
             raise ValueError("Every phone row must include phone_type.")
+    if not any(_clean_text(payload.get(identifier)) for identifier in ("uid", "rid", "fan")):
+        raise ValueError("Farmer payload must include at least one national identifier: UID, RID, or FAN.")
+
+
+def _configured_update_fields(settings: Settings | None) -> set[str] | None:
+    raw_value = getattr(settings, "import_update_fields", "all") if settings is not None else "all"
+    if not raw_value or str(raw_value).strip().lower() == "all":
+        return None
+    fields = {
+        item.strip().lower()
+        for item in str(raw_value).replace(";", ",").split(",")
+        if item.strip()
+    }
+    return fields or None
+
+
+def _should_update_section(update_fields: set[str] | None, *names: str) -> bool:
+    if update_fields is None:
+        return True
+    return any(name.lower() in update_fields for name in names)
+
+
+def _should_update_field(update_fields: set[str], column: str) -> bool:
+    field = column.strip('"').lower()
+    if field in update_fields:
+        return True
+
+    groups = {
+        "names": {
+            "name",
+            "complete_name",
+            "given_name",
+            "family_name",
+            "gf_name_eng",
+            "first_name_amh",
+            "family_name_amh",
+            "gf_name_amh",
+            "first_name_other",
+            "family_name_other",
+            "gf_name_other",
+        },
+        "phones": {"phone", "mobile", "has_personal_phone"},
+        "phone_ids": {"phone", "mobile", "has_personal_phone"},
+        "location": {"region", "zone", "woreda", "kebele", "partner_longitude", "partner_latitude"},
+        "demographics": {"gender", "birthdate", "birthdate_ec", "age_int", "is_disabled", "martial_status", "education"},
+        "household": {
+            "hh_is_household_head",
+            "size_of_family",
+            "number_of_children_in_family",
+            "number_of_males_in_family",
+            "number_of_females_in_family",
+        },
+        "farming": {
+            "is_farmer",
+            "farming_type",
+            "is_psnp_user",
+            "primary_cooperatives",
+            "cooperative_unions",
+            "primary_commodity",
+            "do_you_use_fertilizer",
+            "do_you_use_pesticide",
+            "do_you_use_insecticide",
+            "do_you_use_improved_seed",
+            "access_to_machinery",
+            "has_finance_access",
+        },
+        "ids": {"has_national_id"},
+        "metadata": {"enumerator_id", "additional_g2p_info", "rec_import_source", "source"},
+    }
+    return any(group in update_fields and field in columns for group, columns in groups.items())
 
 
 def _clean_text(value: Any) -> str | None:
