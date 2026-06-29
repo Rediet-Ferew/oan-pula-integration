@@ -95,6 +95,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                     "odk_submission_date": "2026-06-22T10:00:00Z",
                     "given_name": "LINDA",
                     "family_name": "JACKSON",
+                    "gf_name_eng": "BROWN",
                     "uid": "1618 4959 3103",
                     "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
                 }
@@ -117,6 +118,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                     "odk_submission_date": "2026-06-22T10:00:00Z",
                     "given_name": "LINDA",
                     "family_name": "JACKSON",
+                    "gf_name_eng": "BROWN",
                     "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
                 }
             )
@@ -138,6 +140,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                     "odk_submission_date": "2026-06-22T10:00:00Z",
                     "given_name": "LINDA",
                     "family_name": "JACKSON",
+                    "gf_name_eng": "BROWN",
                     "uid": "1618 4959 3103",
                     "phone_ids": ["251941316475"],
                 }
@@ -195,6 +198,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
             {
                 "given_name": "LINK",
                 "family_name": "PATH",
+                "gf_name_eng": "HEAD",
                 "uid": "1618 4959 3103",
                 "data_enumerator_name": "Enumerator One",
                 "odk_submission_date": "2026-06-22T10:00:00Z",
@@ -448,6 +452,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
             {
                 "given_name": "LINK",
                 "family_name": "PATH",
+                "gf_name_eng": "HEAD",
                 "uid": "1618 4959 3103",
                 "odk_reference_id": "ET-existing",
                 "data_enumerator_name": "Enumerator One",
@@ -524,6 +529,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
             {
                 "given_name": "SHOULD",
                 "family_name": "SKIP",
+                "gf_name_eng": "SOURCE",
                 "uid": "1618 4959 3103",
                 "data_enumerator_name": "Enumerator One",
                 "odk_submission_date": "2026-06-22T10:00:00Z",
@@ -600,6 +606,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
             {
                 "given_name": "SHOULD",
                 "family_name": "NOTUPDATE",
+                "gf_name_eng": "FINAL",
                 "uid": "1618 4959 3103",
                 "data_enumerator_name": "Enumerator One",
                 "odk_submission_date": "2026-06-22T10:00:00Z",
@@ -829,6 +836,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
             "odk_submission_date": "2026-06-22T10:00:00Z",
             "given_name": "LINDA",
             "family_name": "JACKSON",
+                    "gf_name_eng": "BROWN",
             "uid": "161849593103",
             "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
         }
@@ -846,6 +854,21 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                     "odk_submission_date": "2026-06-22T10:00:00Z",
                     "given_name": "LINDA",
                     "family_name": "JACKSON",
+                    "gf_name_eng": "BROWN",
+                    "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
+                }
+            )
+
+    def test_validate_farmer_payload_requires_grandfather_name(self):
+        with self.assertRaisesRegex(ValueError, "gf_name_eng"):
+            _validate_farmer_payload(
+                {
+                    "mavuno_source_metadata": {"farm_id": "ET-test-farm"},
+                    "data_enumerator_name": "Enumerator One",
+                    "odk_submission_date": "2026-06-22T10:00:00Z",
+                    "given_name": "LINDA",
+                    "family_name": "JACKSON",
+                    "uid": "1618 4959 3103",
                     "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
                 }
             )
@@ -859,6 +882,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                     "odk_submission_date": "2026-06-22T10:00:00Z",
                     "given_name": "LINDA",
                     "family_name": "JACKSON",
+                    "gf_name_eng": "BROWN",
                     "uid": "1618 4959 3103",
                 }
             )
@@ -872,6 +896,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                     "odk_submission_date": "2026-06-22T10:00:00Z",
                     "given_name": "LINDA",
                     "family_name": "JACKSON",
+                    "gf_name_eng": "BROWN",
                     "uid": "1618 4959 3103",
                     "phone_ids": [{"phone_no": "251941316475"}],
                 }
@@ -885,6 +910,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                     "odk_submission_date": "2026-06-22T10:00:00Z",
                     "given_name": "LINDA",
                     "family_name": "JACKSON",
+                    "gf_name_eng": "BROWN",
                     "uid": "1618 4959 3103",
                     "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
                 }
@@ -898,6 +924,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                     "odk_submission_date": "2026-06-22T10:00:00Z",
                     "given_name": "LINDA",
                     "family_name": "JACKSON",
+                    "gf_name_eng": "BROWN",
                     "uid": "1618 4959 3103",
                     "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
                 }
@@ -912,6 +939,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                     "odk_submission_date": "not-a-date",
                     "given_name": "LINDA",
                     "family_name": "JACKSON",
+                    "gf_name_eng": "BROWN",
                     "uid": "1618 4959 3103",
                     "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
                 }

@@ -15,8 +15,9 @@ from .image_storage import (
     payload_with_cached_image,
 )
 from .odoo_direct_db import OdooDirectDatabase, _land_certificate_payload
-from .payload_mapper import normalize_batch_record
+from .payload_mapper import map_land_information, normalize_batch_record, normalize_payload
 from .retry_policy import is_retryable_error, retry_delay_seconds
+from .schemas import MavunoLandInformationUpdateRequest
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,14 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
     raw_payload = raw_record.get("payload") or intake.raw_payload or {}
 
     try:
+        if intake.write_target == "odoo_direct_land_information":
+            return _process_land_information_intake_record(
+                database=database,
+                intake=intake,
+                raw_record=raw_record,
+                settings=settings,
+            )
+
         direct_database = OdooDirectDatabase(settings) if settings.import_write_target == "odoo_direct" else None
         if direct_database:
             existing_certificate_land_ids = direct_database.existing_land_certificate_land_ids(
@@ -228,6 +237,142 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
             retryable=retryable,
             retry_count=intake.retry_count,
         )
+
+
+def _process_land_information_intake_record(
+    *,
+    database: MavunoDatabase,
+    intake,
+    raw_record: dict[str, Any],
+    settings: Settings,
+) -> ProcessRecordResult:
+    if settings.import_write_target != "odoo_direct":
+        raise ValueError("Land information updates require MAVUNO_IMPORT_WRITE_TARGET='odoo_direct'.")
+
+    direct_database = OdooDirectDatabase(settings)
+    request = MavunoLandInformationUpdateRequest.model_validate(raw_record)
+    raw_land_payload = {
+        "farmer": {
+            "production": {
+                "land_information": request.land_information,
+            }
+        }
+    }
+    if settings.image_fetch_enabled:
+        raw_land_payload = enrich_payload_images(
+            raw_land_payload,
+            timeout_seconds=settings.image_fetch_timeout_seconds,
+            max_bytes=settings.image_fetch_max_bytes,
+        )
+    land_information = (
+        (raw_land_payload.get("farmer") or {})
+        .get("production", {})
+        .get("land_information")
+        or []
+    )
+    mapped_land_information = map_land_information(land_information)
+    national_id_fields = normalize_payload({"farmer": {"national_id": request.national_id.model_dump()}})
+
+    result = direct_database.update_land_information(
+        farm_id=request.farm_id,
+        national_id_fields=national_id_fields,
+        land_information_ids=mapped_land_information,
+    )
+
+    mapped_payload = {
+        "mavuno_source_metadata": {"farm_id": request.farm_id},
+        "land_information_ids": mapped_land_information,
+    }
+    if result.status == "skipped":
+        skipped_record = database.insert_skipped_update(
+            batch_reference=intake.batch_reference,
+            import_xmlid=intake.import_xmlid,
+            record_id=intake.record_id,
+            write_target=intake.write_target or "odoo_direct_land_information",
+            matched_partner_id=result.partner_id,
+            matched_partner_name=result.partner_name,
+            raw_payload=raw_record,
+            mapped_payload=mapped_payload,
+            reason=result.reason or "Land information update skipped.",
+        )
+        database.update_intake_record(
+            intake.id,
+            status="skipped",
+            enriched_payload=raw_land_payload,
+            mapped_payload=mapped_payload,
+            partner_id=result.partner_id,
+            partner_name=result.partner_name,
+            error=result.reason,
+            clear_retry_state=True,
+        )
+        _cleanup_if_enabled(database, settings)
+        return ProcessRecordResult(
+            intake_id=intake.id,
+            record_id=intake.record_id,
+            status="skipped",
+            partner_id=result.partner_id,
+            partner_name=result.partner_name,
+            skipped_record_id=skipped_record.id,
+            reason=result.reason,
+        )
+
+    if result.status == "failed":
+        database.update_intake_record(
+            intake.id,
+            status="failed",
+            enriched_payload=raw_land_payload,
+            mapped_payload=mapped_payload,
+            error=result.reason,
+            clear_retry_state=True,
+        )
+        _cleanup_if_enabled(database, settings)
+        return ProcessRecordResult(
+            intake_id=intake.id,
+            record_id=intake.record_id,
+            status="failed",
+            error=result.reason,
+        )
+
+    queued_actions = _queue_image_actions(
+        database,
+        settings=settings,
+        batch_reference=intake.batch_reference,
+        record_id=intake.record_id,
+        intake_id=intake.id,
+        partner_id=result.partner_id,
+        mapped_payload=mapped_payload,
+    )
+    image_counts = _process_image_actions(
+        queued_actions,
+        database=database,
+        direct_database=direct_database,
+        settings=settings,
+    )
+    image_error_summary = _image_error_summary(image_counts["errors"])
+    database.update_intake_record(
+        intake.id,
+        status="success",
+        error=image_error_summary,
+        enriched_payload=raw_land_payload,
+        mapped_payload=mapped_payload,
+        partner_id=result.partner_id,
+        partner_name=result.partner_name,
+        clear_retry_state=True,
+    )
+    _cleanup_if_enabled(database, settings)
+    return ProcessRecordResult(
+        intake_id=intake.id,
+        record_id=intake.record_id,
+        status="success",
+        partner_id=result.partner_id,
+        partner_name=result.partner_name,
+        image_actions_queued=len(queued_actions),
+        image_actions_processed=image_counts["processed"],
+        image_actions_pending=image_counts["pending"],
+        image_actions_skipped=image_counts["skipped"],
+        image_actions_failed=image_counts["failed"],
+        image_action_errors=image_counts["errors"],
+    )
 
 
 def _cleanup_if_enabled(database: MavunoDatabase, settings: Settings) -> None:

@@ -2,21 +2,27 @@ import unittest
 from types import SimpleNamespace
 
 from mavuno_import_api import main
-from mavuno_import_api.odoo_direct_db import DirectImportResult, _validate_farmer_payload
-from mavuno_import_api.schemas import MavunoBatchImportRequest
+from mavuno_import_api.odoo_direct_db import DirectImportResult, LandInformationUpdateResult, _validate_farmer_payload
+from mavuno_import_api.schemas import MavunoBatchImportRequest, MavunoLandInformationBatchUpdateRequest
 
 
 class _FakeActionDatabase:
     def __init__(self):
         self.schema_ensured = False
+        self.image_actions = []
 
     def ensure_image_action_schema(self):
         self.schema_ensured = True
+
+    def insert_image_action(self, **kwargs):
+        self.image_actions.append(kwargs)
+        return SimpleNamespace(id=len(self.image_actions), **kwargs)
 
 
 class _FakeDirectDatabase:
     def __init__(self):
         self.imported = []
+        self.land_updates = []
 
     def existing_land_certificate_land_ids(self, payload):
         _validate_farmer_payload(payload)
@@ -31,6 +37,21 @@ class _FakeDirectDatabase:
             created=True,
         )
 
+    def update_land_information(self, *, farm_id, national_id_fields, land_information_ids):
+        self.land_updates.append(
+            {
+                "farm_id": farm_id,
+                "national_id_fields": national_id_fields,
+                "land_information_ids": land_information_ids,
+            }
+        )
+        return LandInformationUpdateResult(
+            partner_id=33,
+            partner_name="LAND FARMER",
+            status="success",
+            land_records_processed=len(land_information_ids),
+        )
+
 
 def _settings():
     return SimpleNamespace(
@@ -39,6 +60,8 @@ def _settings():
         async_import_enabled=False,
         intake_enabled=False,
         image_fetch_enabled=False,
+        image_fetch_timeout_seconds=20,
+        image_fetch_max_bytes=10485760,
         import_allow_updates=True,
         database_table="mavuno_import_records",
         land_certificate_vm_storage_enabled=False,
@@ -54,6 +77,7 @@ def _valid_payload(**overrides):
         "name": "LINDA JACKSON",
         "given_name": "LINDA",
         "family_name": "JACKSON",
+        "gf_name_eng": "BROWN",
         "uid": "1618 4959 3103",
         "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
     }
@@ -164,6 +188,61 @@ class ImportBatchValidationTests(unittest.TestCase):
             [item.status for item in response.chunks[0].results],
             ["success", "failed", "success"],
         )
+
+    def test_land_information_endpoint_reuses_batch_land_mapping(self):
+        request = MavunoLandInformationBatchUpdateRequest.model_validate(
+            {
+                "batch_reference": "land-batch-1",
+                "chunk_size": 1,
+                "records": [
+                    {
+                        "record_id": "land-update-1",
+                        "farm_id": "ET-land-farm-1",
+                        "national_id": {
+                            "type": "fayda_qr",
+                            "value": "32871012269166978480184514627",
+                        },
+                        "land_information": [
+                            {
+                                "land_id": "70612013/00628",
+                                "ownership_type": "owner",
+                                "total_land_area": 1.25,
+                                "kebele": "Kela Guda",
+                                "certificate": True,
+                                "narlais_match": True,
+                                "land_certificate_image": "https://example.test/certificate.webp",
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+
+        response = main.update_land_information(request)
+
+        self.assertEqual(response.succeeded, 1)
+        self.assertEqual(response.failed, 0)
+        self.assertEqual(response.chunks[0].results[0].status, "success")
+        self.assertEqual(response.chunks[0].results[0].partner_id, 33)
+        update = self.direct_database.land_updates[0]
+        self.assertEqual(update["farm_id"], "ET-land-farm-1")
+        self.assertEqual(update["national_id_fields"]["rid"], "32871012269166978480184514627")
+        self.assertEqual(
+            update["land_information_ids"],
+            [
+                {
+                    "land_ownership": "owner",
+                    "total_land_area": 1.25,
+                    "land_id": "70612013/00628",
+                    "land_kebele": "Kela Guda",
+                    "other_land_kebele": None,
+                    "land_certificate": "https://example.test/certificate.webp",
+                    "land_certificate_provided": True,
+                    "land_narlais_match": True,
+                }
+            ],
+        )
+        self.assertTrue(self.action_database.schema_ensured)
 
 
 if __name__ == "__main__":

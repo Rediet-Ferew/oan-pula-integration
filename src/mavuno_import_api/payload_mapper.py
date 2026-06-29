@@ -255,6 +255,10 @@ def _map_land_information(items: list[dict[str, Any]], is_member: bool) -> list[
     return mapped
 
 
+def map_land_information(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return _map_land_information(items, is_member=False)
+
+
 def _map_crop_information(items: list[dict[str, Any]], is_member: bool) -> list[dict[str, Any]]:
     mapped = []
     for item in items:

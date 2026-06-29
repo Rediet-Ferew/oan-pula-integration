@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from mavuno_import_api import main
 from mavuno_import_api.database import ImageActionRecord
 from mavuno_import_api.import_processor import _format_image_action_error, _image_error_summary
-from mavuno_import_api.schemas import MavunoBatchImportRequest
+from mavuno_import_api.schemas import MavunoBatchImportRequest, MavunoLandInformationBatchUpdateRequest
 
 
 class _FakeDatabase:
@@ -84,6 +84,42 @@ class AsyncImportQueueTests(unittest.TestCase):
         self.assertEqual(response.failed, 0)
         self.assertEqual(response.chunks[0].results[0].status, "queued")
         self.assertEqual(response.chunks[0].results[0].intake_id, 1)
+
+    def test_queue_land_information_batch_uses_land_write_target(self):
+        delayed_ids = []
+        fake_tasks = types.ModuleType("mavuno_import_api.tasks")
+        fake_tasks.process_intake_record_task = SimpleNamespace(delay=delayed_ids.append)
+        sys.modules["mavuno_import_api.tasks"] = fake_tasks
+
+        database = _FakeDatabase()
+        main._database = lambda: database
+        main.settings = SimpleNamespace(
+            mavuno_import_xmlid="import.xmlid",
+            intake_table="mavuno_import_intake",
+        )
+        request = MavunoLandInformationBatchUpdateRequest.model_validate(
+            {
+                "batch_reference": "land-async-test",
+                "chunk_size": 1,
+                "records": [
+                    {
+                        "record_id": "land-1",
+                        "farm_id": "ET-land-farm",
+                        "national_id": {"type": "fan", "value": "FAN-1"},
+                        "land_information": [{"land_id": "LAND-1"}],
+                    }
+                ],
+            }
+        )
+
+        response = main._queue_land_information_batch(request)
+
+        self.assertEqual(database.inserted[0]["write_target"], "odoo_direct_land_information")
+        self.assertEqual(database.inserted[0]["raw_record"]["farm_id"], "ET-land-farm")
+        self.assertEqual(delayed_ids, [1])
+        self.assertEqual(response.queued, 1)
+        self.assertEqual(response.failed, 0)
+        self.assertEqual(response.chunks[0].results[0].status, "queued")
 
     def test_image_action_error_includes_attach_context(self):
         action = ImageActionRecord(

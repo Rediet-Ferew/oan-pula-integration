@@ -72,6 +72,49 @@ class MavunoBatchImportRequest(BaseModel):
     model_config = {"json_schema_extra": {"example": BATCH_TEMPLATE}}
 
 
+class MavunoNationalId(BaseModel):
+    type: str
+    value: str
+
+
+class MavunoLandInformationUpdateRequest(BaseModel):
+    record_id: str
+    farm_id: str
+    national_id: MavunoNationalId
+    land_information: list[dict[str, Any]] = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def require_land_ids(self):
+        for index, item in enumerate(self.land_information):
+            if not isinstance(item, dict) or not item.get("land_id"):
+                raise ValueError(f"land_information[{index}] must include land_id.")
+        return self
+
+
+class MavunoLandInformationBatchUpdateRequest(BaseModel):
+    batch_reference: str | None = None
+    chunk_size: int = Field(default=10, ge=1, le=10)
+    stop_on_error: bool = False
+    records: list[MavunoLandInformationUpdateRequest] = Field(..., min_length=1, max_length=10)
+
+
+class MavunoLandInformationUpdateResponse(BaseModel):
+    source: Literal["mavuno"] = "mavuno"
+    record_id: str
+    farm_id: str
+    status: Literal["success", "failed", "skipped"]
+    partner_id: int | None = None
+    partner_name: str | None = None
+    land_records_processed: int = 0
+    image_actions_queued: int = 0
+    image_actions_processed: int = 0
+    image_actions_pending: int = 0
+    image_actions_skipped: int = 0
+    image_actions_failed: int = 0
+    reason: str | None = None
+    error: str | None = None
+
+
 class MavunoRecordImportResult(BaseModel):
     index: int
     record_id: str | None = None

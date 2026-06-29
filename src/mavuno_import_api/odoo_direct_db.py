@@ -41,6 +41,15 @@ class ImageAttachmentResult:
     land_information_id: int
 
 
+@dataclass(frozen=True)
+class LandInformationUpdateResult:
+    partner_id: int | None
+    partner_name: str | None
+    status: str
+    land_records_processed: int = 0
+    reason: str | None = None
+
+
 class OdooDirectDatabase:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -154,6 +163,70 @@ class OdooDirectDatabase:
                     (partner_id, land_ids),
                 )
                 return {row[0] for row in cursor.fetchall() if row[0]}
+
+    def update_land_information(
+        self,
+        *,
+        farm_id: str,
+        national_id_fields: dict[str, Any],
+        land_information_ids: list[dict[str, Any]],
+    ) -> LandInformationUpdateResult:
+        if not farm_id:
+            raise ValueError("farm_id is required.")
+        if not any(_clean_text(national_id_fields.get(identifier)) for identifier in ("uid", "rid", "fan")):
+            raise ValueError("national_id must map to one of UID, RID, or FAN.")
+        if not land_information_ids:
+            raise ValueError("land_information must contain at least one item.")
+
+        payload = {
+            "mavuno_source_metadata": {"farm_id": farm_id},
+            "uid": national_id_fields.get("uid"),
+            "rid": national_id_fields.get("rid"),
+            "fan": national_id_fields.get("fan"),
+        }
+
+        with self._connect() as connection:
+            try:
+                with connection.cursor() as cursor:
+                    helper = _Writer(cursor, self.settings)
+                    farm_partner_id = helper.find_partner_by_id_type("Mavuno Farmer ID", farm_id)
+                    national_partner_id = helper.find_existing_partner(
+                        {"uid": payload["uid"], "rid": payload["rid"], "fan": payload["fan"]}
+                    )
+                    if farm_partner_id and national_partner_id and farm_partner_id != national_partner_id:
+                        raise ValueError(
+                            "Mavuno Farmer ID and national_id matched different partners; land update skipped."
+                        )
+                    partner_id = farm_partner_id or national_partner_id
+                    if partner_id is None:
+                        return LandInformationUpdateResult(
+                            partner_id=None,
+                            partner_name=None,
+                            status="failed",
+                            reason="No matching farmer found by farm_id or national_id.",
+                        )
+                    partner_name = helper.partner_name(partner_id)
+                    if helper.partner_import_source(partner_id) == "odk":
+                        connection.commit()
+                        return LandInformationUpdateResult(
+                            partner_id=partner_id,
+                            partner_name=partner_name,
+                            status="skipped",
+                            reason="Existing partner matched with ODK import source; land update skipped.",
+                        )
+
+                    helper.upsert_land(partner_id, land_information_ids, create_land_certificates=False)
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+
+        return LandInformationUpdateResult(
+            partner_id=partner_id,
+            partner_name=partner_name,
+            status="success",
+            land_records_processed=len(land_information_ids),
+        )
 
     def attach_land_certificate_image(
         self,
@@ -279,21 +352,27 @@ class _Writer:
         for id_type, value in candidates:
             if not value:
                 continue
-            self.cursor.execute(
-                """
-                SELECT reg.partner_id
-                FROM g2p_reg_id reg
-                JOIN g2p_id_type typ ON typ.id = reg.id_type
-                WHERE typ.name = %s AND reg.value = %s
-                ORDER BY reg.id
-                LIMIT 1
-                """,
-                (id_type, value),
-            )
-            row = self.cursor.fetchone()
-            if row:
-                return row[0]
+            partner_id = self.find_partner_by_id_type(id_type, value)
+            if partner_id:
+                return partner_id
         return None
+
+    def find_partner_by_id_type(self, id_type: str, value: Any) -> int | None:
+        if not value:
+            return None
+        self.cursor.execute(
+            """
+            SELECT reg.partner_id
+            FROM g2p_reg_id reg
+            JOIN g2p_id_type typ ON typ.id = reg.id_type
+            WHERE typ.name = %s AND reg.value = %s
+            ORDER BY reg.id
+            LIMIT 1
+            """,
+            (id_type, value),
+        )
+        row = self.cursor.fetchone()
+        return row[0] if row else None
 
     def finalized_farmer_odk_ack_id(self, partner_id: int) -> str | None:
         self.cursor.execute(
@@ -320,7 +399,7 @@ class _Writer:
     def partner_import_source(self, partner_id: int) -> str | None:
         self.cursor.execute(
             """
-            SELECT lower(coalesce(src.code, src.name, partner.source))
+            SELECT lower(coalesce(src.code, src.name))
             FROM res_partner partner
             LEFT JOIN g2p_import_source src ON src.id = partner.rec_import_source
             WHERE partner.id = %s
@@ -983,8 +1062,12 @@ def _validate_farmer_payload(payload: dict[str, Any]) -> None:
         raise ValueError("Farmer payload must include data collection date in odk_submission_date or submission_time.")
     if _parse_date(collection_date) is None:
         raise ValueError(f"Data collection date must be a valid ISO date/datetime: {collection_date}")
-    if not _clean_text(payload.get("given_name")) or not _clean_text(payload.get("family_name")):
-        raise ValueError("Farmer payload must include given_name and family_name.")
+    if (
+        not _clean_text(payload.get("given_name"))
+        or not _clean_text(payload.get("family_name"))
+        or not _clean_text(payload.get("gf_name_eng"))
+    ):
+        raise ValueError("Farmer payload must include given_name, family_name, and gf_name_eng.")
     uid = payload.get("uid")
     rid = payload.get("rid")
     if uid and not _UID_RE.match(str(uid)):
