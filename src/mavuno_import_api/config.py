@@ -68,6 +68,8 @@ class Settings:
     odoo_db: str
     odoo_username: str
     odoo_password: str
+    storage_file_direct_write_enabled: bool
+    odoo_filestore_root: str
 
     @property
     def database_configured(self) -> bool:
@@ -153,4 +155,6 @@ def get_settings() -> Settings:
         odoo_db=os.getenv("ODOO_DB", ""),
         odoo_username=os.getenv("ODOO_USERNAME", ""),
         odoo_password=os.getenv("ODOO_PASSWORD", ""),
+        storage_file_direct_write_enabled=_env_bool("MAVUNO_STORAGE_FILE_DIRECT_WRITE_ENABLED", False),
+        odoo_filestore_root=os.getenv("MAVUNO_ODOO_FILESTORE_ROOT", "~/.local/share/Odoo/filestore"),
     )

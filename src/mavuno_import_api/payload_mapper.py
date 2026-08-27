@@ -1,6 +1,55 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
+
+logger = logging.getLogger(__name__)
+
+_LAND_OWNERSHIP_VALUES = {"owner", "tenant", "crop_share", "family_gift"}
+
+
+def _normalize_ownership_for_validation(value: Any) -> str:
+    text = str(value or "").strip().lower().replace(" ", "_") or "owner"
+    if text == "crop_sharing":
+        return "crop_share"
+    if text == "rental":
+        return "tenant"
+    return text
+
+
+def _validate_raw_land_item(item: dict[str, Any]) -> None:
+    if not isinstance(item, dict):
+        raise ValueError("Each land_information entry must be an object.")
+
+    ownership_raw = item.get("ownership_type")
+    ownership = _normalize_ownership_for_validation(ownership_raw)
+    if ownership not in _LAND_OWNERSHIP_VALUES:
+        raise ValueError(
+            f"land_information ownership_type must be one of {sorted(_LAND_OWNERSHIP_VALUES)}: {ownership_raw!r}"
+        )
+
+    land_id = item.get("land_id")
+    area = item.get("total_land_area")
+    has_positive_area = isinstance(area, (int, float)) and not isinstance(area, bool) and area > 0
+
+    if ownership == "owner":
+        if not land_id:
+            raise ValueError("Owned land_information entries must include land_id.")
+        if not has_positive_area:
+            raise ValueError(f"Owned land_information entries must have total_land_area greater than 0: {area!r}")
+        kebele = _first_present(item, "kebele_code", "kebele")
+        if not kebele:
+            raise ValueError("Owned land_information entries must include a kebele.")
+        if not item.get("land_certificate_image") and not item.get("certificate"):
+            raise ValueError("Owned land_information entries must include a land certificate image.")
+    else:
+        if not has_positive_area:
+            raise ValueError(f"land_information entries must have total_land_area greater than 0: {area!r}")
+        if not land_id:
+            logger.warning(
+                "land_information entry has ownership_type=%s but no land_id; continuing without one.",
+                ownership,
+            )
 
 
 LEGACY_TOP_LEVEL_KEYS = {
@@ -226,6 +275,7 @@ def _map_coordinates(coordinates: Any) -> dict[str, Any] | None:
 def _map_land_information(items: list[dict[str, Any]], is_member: bool) -> list[dict[str, Any]]:
     mapped = []
     for item in items:
+        _validate_raw_land_item(item)
         if is_member:
             mapped.append(
                 {

@@ -12,6 +12,7 @@ from mavuno_import_api.odoo_direct_db import (
     _format_uid,
     _ethiopian_to_gregorian,
     _gregorian_to_ethiopian,
+    _guess_mimetype_from_bytes,
     _is_finalized_farmer_odk_ack_id,
     _land_certificate_payload,
     _land_certificate_value,
@@ -22,6 +23,7 @@ from mavuno_import_api.odoo_direct_db import (
     _normalize_land_ownership,
     _normalize_phone,
     _should_use_farmer_odk_ack_id,
+    _slugify,
     _split_codes,
     _validate_farmer_payload,
 )
@@ -43,7 +45,9 @@ class _FakeCursor:
             return (1,)
         if "FROM g2p_id_type" in self.query:
             return (self.params[0],)
-        if "WHERE lower(code) = lower(%s)" in self.query:
+        if "FROM res_partner WHERE id = %s" in self.query and "woreda" in self.query:
+            return (1,)
+        if "lower(code) = lower(%s)" in self.query:
             if self.params and self.params[0] in self.missing_lookup_values:
                 return None
             return (1,)
@@ -204,6 +208,14 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                 "odk_submission_date": "2026-06-22T10:00:00Z",
                 "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
                 "mavuno_source_metadata": {"farm_id": "ET-existing-farm"},
+                "gender": "female",
+                "hh_is_household_head": "yes",
+                "farming_type": "crop_farming",
+                "primary_Language": "wal",
+                "first_name_other": "Emily",
+                "family_name_other": "Garcia",
+                "gf_name_other": "Davis",
+                "age": 30,
                 "land_information_ids": [
                     {"land_id": "LAND-1"},
                     {"land_id": "LAND-2"},
@@ -267,6 +279,42 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "Location match not found for region: Unknown Region"):
             writer._partner_values(_location_payload(region="Unknown Region"))
+
+    def test_partner_values_rejects_zone_not_belonging_to_region(self):
+        class _WrongParentCursor:
+            def execute(self, query, params=None):
+                self.query = query
+                self.params = params
+
+            def fetchone(self):
+                if "AND region = %s" in self.query:
+                    return None
+                if "lower(code) = lower(%s)" in self.query:
+                    return (1,)
+                return None
+
+        writer = _Writer(_WrongParentCursor())
+
+        with self.assertRaisesRegex(ValueError, "does not belong to the resolved parent location"):
+            writer._partner_values(_location_payload())
+
+    def test_upsert_land_rejects_kebele_not_belonging_to_partner_woreda(self):
+        class _WrongParentCursor:
+            def execute(self, query, params=None):
+                self.query = query
+                self.params = params
+
+            def fetchone(self):
+                if "FROM res_partner WHERE id = %s" in self.query:
+                    return (99,)
+                if "AND woreda = %s" in self.query:
+                    return None
+                return (1,)
+
+        writer = _Writer(_WrongParentCursor())
+
+        with self.assertRaisesRegex(ValueError, "does not belong to the farmer's registered woreda"):
+            writer.upsert_land(10, [{"land_id": "LAND-1", "land_kebele": "Wrong Kebele"}])
 
     def test_find_existing_partner_checks_mavuno_farmer_id_first(self):
         cursor = _FakeCursor()
@@ -459,6 +507,14 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                 "odk_submission_date": "2026-06-22T10:00:00Z",
                 "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
                 "mavuno_source_metadata": {"sync_source": "odk", "farm_id": "ET-existing-farm"},
+                "gender": "female",
+                "hh_is_household_head": "yes",
+                "farming_type": "crop_farming",
+                "primary_Language": "wal",
+                "first_name_other": "Emily",
+                "family_name_other": "Garcia",
+                "gf_name_other": "Davis",
+                "age": 30,
             },
             allow_updates=False,
         )
@@ -535,6 +591,14 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                 "odk_submission_date": "2026-06-22T10:00:00Z",
                 "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
                 "mavuno_source_metadata": {"farm_id": "ET-odk-source-farm"},
+                "gender": "female",
+                "hh_is_household_head": "yes",
+                "farming_type": "crop_farming",
+                "primary_Language": "wal",
+                "first_name_other": "Emily",
+                "family_name_other": "Garcia",
+                "gf_name_other": "Davis",
+                "age": 30,
             },
             allow_updates=True,
         )
@@ -612,6 +676,14 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                 "odk_submission_date": "2026-06-22T10:00:00Z",
                 "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
                 "mavuno_source_metadata": {"farm_id": "ET-finalized-farm"},
+                "gender": "female",
+                "hh_is_household_head": "yes",
+                "farming_type": "crop_farming",
+                "primary_Language": "wal",
+                "first_name_other": "Emily",
+                "family_name_other": "Garcia",
+                "gf_name_other": "Davis",
+                "age": 30,
             },
             allow_updates=True,
         )
@@ -839,6 +911,14 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                     "gf_name_eng": "BROWN",
             "uid": "161849593103",
             "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
+            "gender": "female",
+            "hh_is_household_head": "yes",
+            "farming_type": "crop_farming",
+            "primary_Language": "wal",
+            "first_name_other": "Emily",
+            "family_name_other": "Garcia",
+            "gf_name_other": "Davis",
+            "age": 30,
         }
 
         _validate_farmer_payload(payload)
@@ -944,6 +1024,194 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                     "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
                 }
             )
+
+
+def _base_farmer_payload(**overrides):
+    payload = {
+        "mavuno_source_metadata": {"farm_id": "ET-test-farm"},
+        "data_enumerator_name": "Enumerator One",
+        "odk_submission_date": "2026-06-22T10:00:00Z",
+        "given_name": "LINDA",
+        "family_name": "JACKSON",
+        "gf_name_eng": "BROWN",
+        "uid": "1618 4959 3103",
+        "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
+        "gender": "female",
+        "hh_is_household_head": "yes",
+        "farming_type": "crop_farming",
+        "age": 30,
+        "primary_Language": "wal",
+        "first_name_other": "Emily",
+        "family_name_other": "Garcia",
+        "gf_name_other": "Davis",
+    }
+    payload.update(overrides)
+    return payload
+
+
+class NewFarmerValidationRulesTests(unittest.TestCase):
+    def test_accepts_a_fully_valid_payload(self):
+        _validate_farmer_payload(_base_farmer_payload())
+
+    def test_rejects_single_character_name(self):
+        with self.assertRaisesRegex(ValueError, "given_name"):
+            _validate_farmer_payload(_base_farmer_payload(given_name="L"))
+
+    def test_rejects_name_with_digits(self):
+        with self.assertRaisesRegex(ValueError, "family_name"):
+            _validate_farmer_payload(_base_farmer_payload(family_name="JACKSON2"))
+
+    def test_accepts_name_with_apostrophe_and_hyphen(self):
+        _validate_farmer_payload(_base_farmer_payload(given_name="O'Brien-Smith"))
+
+    def test_rejects_fan_that_is_not_16_digits(self):
+        with self.assertRaisesRegex(ValueError, "FAN must be exactly 16 digits"):
+            _validate_farmer_payload(_base_farmer_payload(uid=None, fan="12345"))
+
+    def test_accepts_valid_16_digit_fan(self):
+        _validate_farmer_payload(_base_farmer_payload(uid=None, fan="1234567890123456"))
+
+    def test_rejects_phone_missing_country_code_digit_restriction(self):
+        with self.assertRaisesRegex(ValueError, "primary or other phone number"):
+            _validate_farmer_payload(
+                _base_farmer_payload(phone_ids=[{"phone_no": "251012345678", "phone_type": "primary"}])
+            )
+
+    def test_rejects_secondary_only_phone(self):
+        with self.assertRaisesRegex(ValueError, "primary or other phone number"):
+            _validate_farmer_payload(
+                _base_farmer_payload(phone_ids=[{"phone_no": "251941316475", "phone_type": "secondary"}])
+            )
+
+    def test_accepts_phone_without_leading_plus(self):
+        _validate_farmer_payload(
+            _base_farmer_payload(phone_ids=[{"phone_no": "251941316475", "phone_type": "other"}])
+        )
+
+    def test_accepts_phone_with_leading_plus(self):
+        _validate_farmer_payload(
+            _base_farmer_payload(phone_ids=[{"phone_no": "+251941316475", "phone_type": "primary"}])
+        )
+
+    def test_rejects_missing_gender(self):
+        with self.assertRaisesRegex(ValueError, "gender"):
+            _validate_farmer_payload(_base_farmer_payload(gender=None))
+
+    def test_rejects_missing_household_head(self):
+        with self.assertRaisesRegex(ValueError, "hh_is_household_head"):
+            _validate_farmer_payload(_base_farmer_payload(hh_is_household_head=None))
+
+    def test_rejects_invalid_household_head_value(self):
+        with self.assertRaisesRegex(ValueError, "hh_is_household_head"):
+            _validate_farmer_payload(_base_farmer_payload(hh_is_household_head="maybe"))
+
+    def test_rejects_missing_farming_type(self):
+        with self.assertRaisesRegex(ValueError, "farming_type"):
+            _validate_farmer_payload(_base_farmer_payload(farming_type=None))
+
+    def test_rejects_invalid_farming_type(self):
+        with self.assertRaisesRegex(ValueError, "farming_type"):
+            _validate_farmer_payload(_base_farmer_payload(farming_type="fishing"))
+
+    def test_accepts_valid_education_value(self):
+        _validate_farmer_payload(_base_farmer_payload(education="Can Read Write"))
+
+    def test_rejects_invalid_education_value(self):
+        with self.assertRaisesRegex(ValueError, "education"):
+            _validate_farmer_payload(_base_farmer_payload(education="phd"))
+
+    def test_rejects_invalid_marital_status(self):
+        with self.assertRaisesRegex(ValueError, "martial_status"):
+            _validate_farmer_payload(_base_farmer_payload(martial_status="engaged"))
+
+    def test_rejects_invalid_psnp_value(self):
+        with self.assertRaisesRegex(ValueError, "is_psnp_user"):
+            _validate_farmer_payload(_base_farmer_payload(is_psnp_user="unsure"))
+
+    def test_accepts_psnp_boolean(self):
+        _validate_farmer_payload(_base_farmer_payload(is_psnp_user=True))
+
+    def test_rejects_age_below_minimum(self):
+        with self.assertRaisesRegex(ValueError, "age must be between 15 and 100"):
+            _validate_farmer_payload(_base_farmer_payload(age=14))
+
+    def test_rejects_age_above_maximum(self):
+        with self.assertRaisesRegex(ValueError, "age must be between 15 and 100"):
+            _validate_farmer_payload(_base_farmer_payload(age=101))
+
+    def test_accepts_age_boundary_values(self):
+        _validate_farmer_payload(_base_farmer_payload(age=15))
+        _validate_farmer_payload(_base_farmer_payload(age=100))
+
+    def test_accepts_birthdate_without_age(self):
+        payload = _base_farmer_payload(birthdate="1995-06-18")
+        payload.pop("age")
+        _validate_farmer_payload(payload)
+
+    def test_rejects_missing_birthdate_and_age(self):
+        payload = _base_farmer_payload()
+        payload.pop("age")
+        with self.assertRaisesRegex(ValueError, "birthdate, birthdate_ec, or age"):
+            _validate_farmer_payload(payload)
+
+    def test_rental_ownership_normalizes_to_tenant(self):
+        self.assertEqual(_normalize_land_ownership("rental"), "tenant")
+
+    def test_crop_sharing_ownership_still_normalizes_to_crop_share(self):
+        self.assertEqual(_normalize_land_ownership("crop_sharing"), "crop_share")
+
+    def test_rejects_missing_primary_language(self):
+        payload = _base_farmer_payload(primary_Language=None)
+        with self.assertRaisesRegex(ValueError, "primary_Language"):
+            _validate_farmer_payload(payload)
+
+    def test_amharic_primary_language_requires_amharic_names(self):
+        payload = _base_farmer_payload(primary_Language="am")
+        with self.assertRaisesRegex(ValueError, "first_name_amh"):
+            _validate_farmer_payload(payload)
+
+    def test_amharic_primary_language_accepted_with_amharic_names(self):
+        payload = _base_farmer_payload(
+            primary_Language="am",
+            first_name_amh="አበበ",
+            family_name_amh="ካሳ",
+            gf_name_amh="ተስፋዬ",
+        )
+        _validate_farmer_payload(payload)
+
+    def test_non_amharic_primary_language_requires_other_names(self):
+        payload = _base_farmer_payload(primary_Language="om")
+        payload.pop("first_name_other")
+        with self.assertRaisesRegex(ValueError, "first_name_other"):
+            _validate_farmer_payload(payload)
+
+    def test_non_amharic_primary_language_accepted_with_other_names(self):
+        _validate_farmer_payload(_base_farmer_payload(primary_Language="wal"))
+
+
+class SlugifyTests(unittest.TestCase):
+    def test_replaces_invalid_characters_with_a_single_dash(self):
+        self.assertEqual(_slugify("land certificate!!.jpg"), "land-certificate-jpg")
+
+    def test_strips_leading_and_trailing_dashes(self):
+        self.assertEqual(_slugify("---land_id-42---"), "land_id-42")
+
+    def test_falls_back_to_file_when_nothing_survives(self):
+        self.assertEqual(_slugify("!!!"), "file")
+
+
+class GuessMimetypeFromBytesTests(unittest.TestCase):
+    def test_detects_jpeg(self):
+        self.assertEqual(_guess_mimetype_from_bytes(b"\xff\xd8\xff\xe0rest"), "image/jpeg")
+
+    def test_detects_png(self):
+        self.assertEqual(_guess_mimetype_from_bytes(b"\x89PNG\r\n\x1a\nrest"), "image/png")
+
+    def test_detects_webp(self):
+        self.assertEqual(_guess_mimetype_from_bytes(b"RIFF????WEBPrest"), "image/webp")
+
+    def test_returns_none_for_unrecognized_bytes(self):
+        self.assertIsNone(_guess_mimetype_from_bytes(b"not a real image"))
 
 
 if __name__ == "__main__":

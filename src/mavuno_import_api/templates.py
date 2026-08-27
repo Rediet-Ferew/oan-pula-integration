@@ -9,7 +9,8 @@ LAND_INFORMATION_ITEM_TEMPLATE = {
     "land_id": "LAND-0001",
     "kebele_code": "010101001",
     "other_kebele": None,
-    "certificate": {
+    "certificate": True,
+    "land_certificate_image": {
         "filename": "land-certificate.pdf",
         "data_base64": "JVBERi0xLjcK...",
     },
@@ -155,7 +156,8 @@ ADDITIONAL_FARMER_TEMPLATE = {
                 "land_id": "LAND-0002",
                 "kebele_code": "010101001",
                 "other_kebele": None,
-                "certificate": {
+                "certificate": True,
+                "land_certificate_image": {
                     "filename": "member-land-certificate.pdf",
                     "data_base64": "JVBERi0xLjcK...",
                 },
@@ -242,7 +244,11 @@ SECOND_ADDITIONAL_FARMER_TEMPLATE = {
                 "land_id": "LAND-0003",
                 "kebele_code": "010101001",
                 "other_kebele": None,
-                "certificate": None,
+                "certificate": True,
+                "land_certificate_image": {
+                    "filename": "second-farmer-land-certificate.pdf",
+                    "data_base64": "JVBERi0xLjcK...",
+                },
             }
         ],
         "crop_information": [

@@ -80,6 +80,14 @@ def _valid_payload(**overrides):
         "gf_name_eng": "BROWN",
         "uid": "1618 4959 3103",
         "phone_ids": [{"phone_no": "251941316475", "phone_type": "primary"}],
+        "gender": "female",
+        "hh_is_household_head": "yes",
+        "farming_type": "crop_farming",
+        "age": 30,
+        "primary_Language": "wal",
+        "first_name_other": "Emily",
+        "family_name_other": "Garcia",
+        "gf_name_other": "Davis",
     }
     payload.update(overrides)
     return payload
@@ -122,7 +130,7 @@ class ImportBatchValidationTests(unittest.TestCase):
                         "payload": _valid_payload(
                             mavuno_source_metadata={"farm_id": "ET-test-farm-002"},
                             uid=None,
-                            fan="FAN-002",
+                            fan="1234567890123456",
                         ),
                     },
                 ]

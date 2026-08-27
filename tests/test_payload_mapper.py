@@ -2,7 +2,13 @@ import unittest
 import json
 from pathlib import Path
 
-from mavuno_import_api.payload_mapper import normalize_batch_record, normalize_payload
+from mavuno_import_api.payload_mapper import (
+    _normalize_ownership_for_validation,
+    _validate_raw_land_item,
+    map_land_information,
+    normalize_batch_record,
+    normalize_payload,
+)
 from mavuno_import_api.templates import build_record_payload_template
 
 
@@ -83,6 +89,78 @@ class PayloadMapperTests(unittest.TestCase):
 
         self.assertEqual(payload["birthdate"], "1996-09-01")
         self.assertNotIn("birthdate_ec", payload)
+
+
+class LandItemValidationTests(unittest.TestCase):
+    def _owner_item(self, **overrides):
+        item = {
+            "ownership_type": "owner",
+            "total_land_area": 1.5,
+            "land_id": "LAND-1",
+            "kebele": "Sore",
+            "land_certificate_image": "https://example.test/cert.webp",
+        }
+        item.update(overrides)
+        return item
+
+    def test_accepts_a_fully_valid_owner_item(self):
+        _validate_raw_land_item(self._owner_item())
+
+    def test_rejects_invalid_ownership_type(self):
+        with self.assertRaisesRegex(ValueError, "ownership_type"):
+            _validate_raw_land_item(self._owner_item(ownership_type="squatting"))
+
+    def test_rental_is_accepted_as_a_valid_ownership_type(self):
+        _validate_raw_land_item(self._owner_item(ownership_type="rental"))
+
+    def test_owner_requires_land_id(self):
+        with self.assertRaisesRegex(ValueError, "land_id"):
+            _validate_raw_land_item(self._owner_item(land_id=None))
+
+    def test_owner_requires_positive_area(self):
+        with self.assertRaisesRegex(ValueError, "total_land_area greater than 0"):
+            _validate_raw_land_item(self._owner_item(total_land_area=None))
+
+    def test_owner_rejects_zero_area(self):
+        with self.assertRaisesRegex(ValueError, "total_land_area greater than 0"):
+            _validate_raw_land_item(self._owner_item(total_land_area=0))
+
+    def test_owner_requires_kebele(self):
+        with self.assertRaisesRegex(ValueError, "kebele"):
+            _validate_raw_land_item(self._owner_item(kebele=None))
+
+    def test_owner_requires_certificate_image(self):
+        with self.assertRaisesRegex(ValueError, "certificate"):
+            _validate_raw_land_item(self._owner_item(land_certificate_image=None))
+
+    def test_non_owner_requires_positive_area_but_not_kebele_or_certificate(self):
+        _validate_raw_land_item(
+            {
+                "ownership_type": "tenant",
+                "total_land_area": 0.5,
+                "land_id": "LAND-2",
+            }
+        )
+
+    def test_non_owner_rejects_missing_area(self):
+        with self.assertRaisesRegex(ValueError, "total_land_area greater than 0"):
+            _validate_raw_land_item({"ownership_type": "tenant", "total_land_area": None, "land_id": "LAND-2"})
+
+    def test_non_owner_missing_land_id_warns_but_does_not_raise(self):
+        _validate_raw_land_item({"ownership_type": "crop_sharing", "total_land_area": 0.5})
+
+    def test_map_land_information_raises_for_owner_missing_certificate(self):
+        with self.assertRaisesRegex(ValueError, "certificate"):
+            map_land_information([self._owner_item(land_certificate_image=None)])
+
+    def test_normalize_ownership_maps_rental_to_tenant(self):
+        self.assertEqual(_normalize_ownership_for_validation("rental"), "tenant")
+
+    def test_normalize_ownership_maps_crop_sharing_to_crop_share(self):
+        self.assertEqual(_normalize_ownership_for_validation("crop_sharing"), "crop_share")
+
+    def test_normalize_ownership_defaults_to_owner_when_missing(self):
+        self.assertEqual(_normalize_ownership_for_validation(None), "owner")
 
 
 if __name__ == "__main__":

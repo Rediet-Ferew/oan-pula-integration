@@ -103,7 +103,7 @@
                 {
                   "land_id": "70612013/00628",
                   "ownership_type": "owner",
-                  "total_land_area": null,
+                  "total_land_area": 1.5,
                   "kebele": "Sore",
                   "certificate": true,
                   "narlais_match": false,

@@ -4,12 +4,14 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 import base64
 import hashlib
 import json
 import logging
 import mimetypes
+import os
 import re
 import xmlrpc.client
 
@@ -20,10 +22,25 @@ logger = logging.getLogger(__name__)
 
 _UID_RE = re.compile(r"^\d{4} \d{4} \d{4}$")
 _RID_RE = re.compile(r"^\d{29}$")
+_FAN_RE = re.compile(r"^\d{16}$")
+_PHONE_RE = re.compile(r"^\+?251[79]\d{8}$")
 _DIGITS_RE = re.compile(r"\D+")
 _FINALIZED_FARMER_ODK_ACK_RE = re.compile(r"^[A-Z]{3}-\d{4}-\d{4}-\d{4}-\d{4}-\d{6}$")
 _FINALIZED_FARMER_ODK_ACK_SQL_RE = r"^[A-Z]{3}-[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{6}$"
 IMPORT_SOURCE_CODE = "pula"
+
+_NAME_ALLOWED_EXTRA_CHARS = {" ", "-", "'", "’"}
+_YES_NO_VALUES = {"yes", "no"}
+_FARMING_TYPE_VALUES = {"crop_farming", "livestock_farming", "mixed_farming"}
+_EDUCATION_VALUES = {"illiterate", "read_write", "basic", "intermediary", "higher_education"}
+_MARITAL_STATUS_VALUES = {"single", "married", "divorced", "widowed"}
+
+
+def _is_valid_name_part(value: Any) -> bool:
+    text = _clean_text(value)
+    if not text or len(text) <= 1:
+        return False
+    return all(char.isalpha() or char in _NAME_ALLOWED_EXTRA_CHARS for char in text)
 
 
 @dataclass(frozen=True)
@@ -235,7 +252,8 @@ class OdooDirectDatabase:
         land_id: str | None,
         certificate: dict[str, Any],
     ) -> ImageAttachmentResult:
-        if not self.settings.odoo_rpc_configured:
+        direct_write = self.settings.storage_file_direct_write_enabled
+        if not direct_write and not self.settings.odoo_rpc_configured:
             raise RuntimeError("Odoo XML-RPC credentials are required to attach visible image files.")
 
         payload = {
@@ -251,7 +269,10 @@ class OdooDirectDatabase:
             try:
                 with connection.cursor() as cursor:
                     helper = _Writer(cursor, self.settings)
-                    storage_file_id = helper.create_storage_file_via_rpc(certificate_payload, partner_id)
+                    if direct_write:
+                        storage_file_id = helper.create_storage_file_direct(certificate_payload, partner_id)
+                    else:
+                        storage_file_id = helper.create_storage_file_via_rpc(certificate_payload, partner_id)
                     cursor.execute(
                         """
                         UPDATE g2p_land_information
@@ -462,6 +483,17 @@ class _Writer:
         name = _clean_text(payload.get("name")) or _compose_name(payload)
         now = datetime.utcnow()
 
+        region_id = self._resolve_required_location("g2p_region", "region", payload.get("region"))
+        zone_id = self._resolve_required_location(
+            "g2p_zone", "zone", payload.get("zone"), parent_column="region", parent_id=region_id
+        )
+        woreda_id = self._resolve_required_location(
+            "g2p_woreda", "woreda", payload.get("woreda"), parent_column="zone", parent_id=zone_id
+        )
+        kebele_id = self._resolve_required_location(
+            "g2p_kebele", "kebele", payload.get("kebele"), parent_column="woreda", parent_id=woreda_id
+        )
+
         return {
             "company_id": self._default_company_id(),
             "name": name,
@@ -501,10 +533,10 @@ class _Writer:
             "number_of_children_in_family": _to_int(payload.get("number_of_children_in_family")),
             "number_of_males_in_family": _to_int(payload.get("number_of_males_in_family")),
             "number_of_females_in_family": _to_int(payload.get("number_of_females_in_family")),
-            "region": self._resolve_required_location("g2p_region", "region", payload.get("region")),
-            "zone": self._resolve_required_location("g2p_zone", "zone", payload.get("zone")),
-            "woreda": self._resolve_required_location("g2p_woreda", "woreda", payload.get("woreda")),
-            "kebele": self._resolve_required_location("g2p_kebele", "kebele", payload.get("kebele")),
+            "region": region_id,
+            "zone": zone_id,
+            "woreda": woreda_id,
+            "kebele": kebele_id,
             "\"primary_Language\"": self._resolve_lookup("g2p_lang", payload.get("primary_Language")),
             "rec_import_source": self._resolve_import_source(IMPORT_SOURCE_CODE),
             "primary_cooperatives": self._resolve_lookup("g2p_primary_cooperative", payload.get("primary_cooperatives")),
@@ -619,6 +651,7 @@ class _Writer:
         )
 
     def upsert_land(self, partner_id: int, items: list[dict[str, Any]], *, create_land_certificates: bool = True) -> None:
+        partner_woreda_id = self._partner_woreda_id(partner_id) if items else None
         for item in items:
             land_id = item.get("land_id") or item.get("hh_member_land_id")
             land_certificate_id = (
@@ -627,10 +660,22 @@ class _Writer:
             incoming_ownership = item.get("land_ownership") or item.get("hh_member_land_ownership")
             incoming_total_area = item.get("total_land_area") or item.get("hh_member_total_land_area")
             incoming_kebele = item.get("land_kebele") or item.get("hh_member_land_kebele")
+            land_kebele_id = None
+            if _has_value(incoming_kebele):
+                if partner_woreda_id is not None:
+                    land_kebele_id = self._resolve_lookup(
+                        "g2p_kebele", incoming_kebele, parent_column="woreda", parent_id=partner_woreda_id
+                    )
+                    if land_kebele_id is None:
+                        raise ValueError(
+                            f"land_kebele {incoming_kebele!r} does not belong to the farmer's registered woreda."
+                        )
+                else:
+                    land_kebele_id = self._resolve_lookup("g2p_kebele", incoming_kebele)
             values = {
                 "ownership_type": _normalize_land_ownership(incoming_ownership) if _has_value(incoming_ownership) else None,
                 "total_land_area": _to_decimal(incoming_total_area),
-                "land_kebele": self._resolve_lookup("g2p_kebele", incoming_kebele) if _has_value(incoming_kebele) else None,
+                "land_kebele": land_kebele_id,
                 "land_id": land_id,
                 "land_certificate": land_certificate_id,
                 "certficate_provided": _land_certificate_provided(item),
@@ -795,6 +840,141 @@ class _Writer:
             registrant_id=partner_id,
         )
 
+    def _storage_backend_config(self) -> dict[str, Any]:
+        self.cursor.execute(
+            """
+            SELECT id, server_env_defaults
+            FROM storage_backend
+            ORDER BY id
+            LIMIT 1
+            """
+        )
+        row = self.cursor.fetchone()
+        if not row:
+            raise ValueError("No storage_backend row exists; cannot create storage_file directly.")
+        backend_id, raw_env_defaults = row
+        try:
+            env_defaults = json.loads(raw_env_defaults) if raw_env_defaults else {}
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"storage_backend.server_env_defaults is not valid JSON: {raw_env_defaults!r}") from exc
+        return {
+            "id": backend_id,
+            "backend_type": env_defaults.get("x_backend_type_env_default"),
+            "filename_strategy": env_defaults.get("x_filename_strategy_env_default") or "name_with_id",
+            "mimetype_strategy": env_defaults.get("x_mimetype_strategy_env_default") or "from_data",
+            "aws_host": env_defaults.get("x_aws_host_env_default"),
+            "aws_bucket": env_defaults.get("x_aws_bucket_env_default"),
+            "aws_access_key_id": env_defaults.get("x_aws_access_key_id_env_default"),
+            "aws_secret_access_key": env_defaults.get("x_aws_secret_access_key_env_default"),
+            "aws_region": env_defaults.get("x_aws_region_env_default"),
+            "aws_other_region": env_defaults.get("x_aws_other_region_env_default"),
+        }
+
+    def _upload_to_minio(self, backend: dict[str, Any], relative_path: str, data: bytes, mimetype: str) -> None:
+        import boto3
+        from botocore.client import Config as BotoConfig
+
+        region = backend["aws_other_region"] if backend["aws_region"] == "other" else backend["aws_region"]
+        client = boto3.client(
+            "s3",
+            endpoint_url=backend["aws_host"],
+            aws_access_key_id=backend["aws_access_key_id"],
+            aws_secret_access_key=backend["aws_secret_access_key"],
+            region_name=region or None,
+            config=BotoConfig(signature_version="s3v4", s3={"addressing_style": "path"}),
+        )
+        client.put_object(
+            Bucket=backend["aws_bucket"],
+            Key=relative_path,
+            Body=data,
+            ContentType=mimetype,
+        )
+
+    def _write_to_filesystem_backend(self, relative_path: str, data: bytes) -> None:
+        # Mirrors storage_backend's filesystem.adapter: <ir.attachment filestore>/storage/<relative_path>.
+        self.cursor.execute("SELECT current_database()")
+        db_name = self.cursor.fetchone()[0]
+        root = (Path(self.settings.odoo_filestore_root).expanduser().resolve() / db_name / "storage")
+        full_path = (root / relative_path).resolve()
+        if full_path != root and root not in full_path.parents:
+            raise ValueError(f"Computed storage path escapes the filestore root: {relative_path}")
+        full_path.parent.mkdir(parents=True, exist_ok=True)
+        full_path.write_bytes(data)
+
+    def create_storage_file_direct(self, certificate: dict[str, Any], partner_id: int) -> int:
+        content = _clean_base64(certificate.get("content") or certificate.get("data_base64"))
+        if not content:
+            raise ValueError("Image action does not contain base64 content.")
+        decoded = _decode_base64(content)
+
+        backend = self._storage_backend_config()
+        if backend["backend_type"] not in ("amazon_s3", "filesystem"):
+            raise RuntimeError(
+                "storage_backend.backend_type is "
+                f"{backend['backend_type']!r}; the direct-write path only supports "
+                "'amazon_s3' and 'filesystem'."
+            )
+
+        name = _clean_text(certificate.get("filename")) or "land_certificate"
+        filename, extension = os.path.splitext(name)
+        extension = extension.lstrip(".")
+
+        if backend["mimetype_strategy"] == "from_file_name":
+            mimetype = _guess_content_type(name)
+        else:
+            mimetype = _guess_mimetype_from_bytes(decoded) or _guess_content_type(name)
+
+        checksum = hashlib.sha1(decoded).hexdigest()
+        file_size = len(decoded)
+        now = datetime.utcnow()
+
+        self.cursor.execute(
+            """
+            INSERT INTO storage_file (
+                backend_id, company_id, registrant_id, name, filename, extension,
+                mimetype, file_size, human_file_size, checksum, verified_by, active, to_delete,
+                create_date, write_date
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, true, false, %s, %s)
+            RETURNING id
+            """,
+            (
+                backend["id"],
+                self._default_company_id(),
+                partner_id,
+                name,
+                filename,
+                extension or None,
+                mimetype,
+                file_size,
+                _human_file_size(file_size),
+                checksum,
+                self._default_verified_by_id(),
+                now,
+                now,
+            ),
+        )
+        storage_file_id = self.cursor.fetchone()[0]
+
+        slug = _slugify(f"{filename}-{storage_file_id}") + (f".{extension}" if extension else "")
+        if backend["filename_strategy"] == "hash":
+            relative_path = f"{checksum[:2]}/{checksum}"
+        else:
+            relative_path = slug
+
+        if backend["backend_type"] == "amazon_s3":
+            self._upload_to_minio(backend, relative_path, decoded, mimetype)
+        else:
+            self._write_to_filesystem_backend(relative_path, decoded)
+
+        self.cursor.execute(
+            "UPDATE storage_file SET slug = %s, relative_path = %s WHERE id = %s",
+            (slug, relative_path, storage_file_id),
+        )
+
+        self._tag_storage_file(storage_file_id)
+        return storage_file_id
+
     def _attach_storage_file_data(
         self,
         storage_file_id: int,
@@ -953,21 +1133,41 @@ class _Writer:
                 (partner_id, lookup_id),
             )
 
-    def _resolve_lookup(self, table: str, value: Any, *, required: bool = False) -> int | None:
+    def _resolve_lookup(
+        self,
+        table: str,
+        value: Any,
+        *,
+        required: bool = False,
+        parent_column: str | None = None,
+        parent_id: int | None = None,
+    ) -> int | None:
         value = _clean_text(value)
         if not value:
             if required:
                 raise ValueError(f"Missing required lookup value for {table}")
             return None
-        self.cursor.execute(
-            f"""
-            SELECT id FROM {table}
-            WHERE lower(code) = lower(%s) OR lower(name::text) = lower(%s)
-            ORDER BY CASE WHEN lower(code) = lower(%s) THEN 0 ELSE 1 END, id
-            LIMIT 1
-            """,
-            (value, value, value),
-        )
+        if parent_column is None:
+            self.cursor.execute(
+                f"""
+                SELECT id FROM {table}
+                WHERE lower(code) = lower(%s) OR lower(name::text) = lower(%s)
+                ORDER BY CASE WHEN lower(code) = lower(%s) THEN 0 ELSE 1 END, id
+                LIMIT 1
+                """,
+                (value, value, value),
+            )
+        else:
+            self.cursor.execute(
+                f"""
+                SELECT id FROM {table}
+                WHERE (lower(code) = lower(%s) OR lower(name::text) = lower(%s))
+                  AND {parent_column} = %s
+                ORDER BY CASE WHEN lower(code) = lower(%s) THEN 0 ELSE 1 END, id
+                LIMIT 1
+                """,
+                (value, value, parent_id, value),
+            )
         row = self.cursor.fetchone()
         if row:
             return row[0]
@@ -975,12 +1175,25 @@ class _Writer:
             raise ValueError(f"Could not resolve {table} lookup value: {value}")
         return None
 
-    def _resolve_required_location(self, table: str, field_name: str, value: Any) -> int:
+    def _resolve_required_location(
+        self,
+        table: str,
+        field_name: str,
+        value: Any,
+        *,
+        parent_column: str | None = None,
+        parent_id: int | None = None,
+    ) -> int:
         value = _clean_text(value)
         if not value:
             raise ValueError(f"Missing required location value: {field_name}")
-        lookup_id = self._resolve_lookup(table, value)
+        lookup_id = self._resolve_lookup(table, value, parent_column=parent_column, parent_id=parent_id)
         if lookup_id is None:
+            if parent_column is not None:
+                raise ValueError(
+                    f"Location match not found for {field_name}: {value} "
+                    f"(does not belong to the resolved parent location)"
+                )
             raise ValueError(f"Location match not found for {field_name}: {value}")
         return lookup_id
 
@@ -1015,6 +1228,18 @@ class _Writer:
         if not row:
             raise ValueError("No res_company row exists; cannot create res_partner directly.")
         return row[0]
+
+    def _default_verified_by_id(self) -> int:
+        self.cursor.execute("SELECT id FROM res_users WHERE login = 'admin' LIMIT 1")
+        row = self.cursor.fetchone()
+        if not row:
+            raise ValueError("No res_users row with login='admin' exists; cannot set storage_file.verified_by.")
+        return row[0]
+
+    def _partner_woreda_id(self, partner_id: int) -> int | None:
+        self.cursor.execute("SELECT woreda FROM res_partner WHERE id = %s", (partner_id,))
+        row = self.cursor.fetchone()
+        return row[0] if row else None
 
     def _default_storage_backend_id(self) -> int:
         self.cursor.execute("SELECT id FROM storage_backend ORDER BY id LIMIT 1")
@@ -1085,6 +1310,74 @@ def _validate_farmer_payload(payload: dict[str, Any]) -> None:
             raise ValueError("Every phone row must include phone_type.")
     if not any(_clean_text(payload.get(identifier)) for identifier in ("uid", "rid", "fan")):
         raise ValueError("Farmer payload must include at least one national identifier: UID, RID, or FAN.")
+    fan = payload.get("fan")
+    if fan and not _FAN_RE.match(str(fan)):
+        raise ValueError(f"FAN must be exactly 16 digits: {fan}")
+
+    for field_name in ("given_name", "family_name", "gf_name_eng"):
+        if not _is_valid_name_part(payload.get(field_name)):
+            raise ValueError(
+                f"{field_name} must be more than 1 character and contain only letters, "
+                "spaces, hyphens, or apostrophes."
+            )
+
+    if not any(
+        phone.get("phone_type") in ("primary", "other") and _PHONE_RE.match(str(phone.get("phone_no") or ""))
+        for phone in phones
+    ):
+        raise ValueError(
+            "Farmer payload must include at least one primary or other phone number "
+            "matching (+)251[7|9]XXXXXXXX."
+        )
+
+    if not _clean_text(payload.get("gender")):
+        raise ValueError("Farmer payload must include gender.")
+
+    if _selection(payload.get("hh_is_household_head")) not in _YES_NO_VALUES:
+        raise ValueError("Farmer payload must include hh_is_household_head as yes or no.")
+
+    farming_type = _selection(payload.get("farming_type"))
+    if farming_type not in _FARMING_TYPE_VALUES:
+        raise ValueError(
+            f"farming_type must be one of {sorted(_FARMING_TYPE_VALUES)}: {payload.get('farming_type')!r}"
+        )
+
+    education = payload.get("education")
+    if education and _normalize_education(education) not in _EDUCATION_VALUES:
+        raise ValueError(f"education must be one of {sorted(_EDUCATION_VALUES)}: {education!r}")
+
+    marital_status = payload.get("martial_status")
+    if marital_status and _selection(marital_status) not in _MARITAL_STATUS_VALUES:
+        raise ValueError(f"martial_status must be one of {sorted(_MARITAL_STATUS_VALUES)}: {marital_status!r}")
+
+    psnp_raw = payload.get("is_psnp_user")
+    if psnp_raw is not None and _to_bool(psnp_raw) is None:
+        raise ValueError(f"is_psnp_user must be a valid yes/no value: {psnp_raw!r}")
+
+    raw_age = payload.get("age")
+    age = _to_int(raw_age)
+    if raw_age not in (None, "") and age is None:
+        raise ValueError(f"age must be a whole number: {raw_age!r}")
+    if age is not None and not (15 <= age <= 100):
+        raise ValueError(f"age must be between 15 and 100 inclusive: {age}")
+
+    if age is None and not any(_clean_text(payload.get(field)) for field in ("birthdate", "birthdate_ec")):
+        raise ValueError("Farmer payload must include birthdate, birthdate_ec, or age.")
+
+    primary_language = _selection(payload.get("primary_Language"))
+    if not primary_language:
+        raise ValueError("Farmer payload must include primary_Language.")
+    local_name_fields = (
+        ("first_name_amh", "family_name_amh", "gf_name_amh")
+        if primary_language == "am"
+        else ("first_name_other", "family_name_other", "gf_name_other")
+    )
+    for field_name in local_name_fields:
+        if not _is_valid_name_part(payload.get(field_name)):
+            raise ValueError(
+                f"{field_name} is required and must be a valid name when primary_Language is "
+                f"{payload.get('primary_Language')!r}."
+            )
 
 
 def _configured_update_fields(settings: Settings | None) -> set[str] | None:
@@ -1195,6 +1488,8 @@ def _normalize_land_ownership(value: Any) -> str:
     text = _selection(value) or "owner"
     if text == "crop_sharing":
         return "crop_share"
+    if text == "rental":
+        return "tenant"
     return text
 
 
@@ -1311,6 +1606,28 @@ def _human_file_size(size: int) -> str:
     if size < 1024 * 1024:
         return f"{size / 1024:.1f} KB"
     return f"{size / (1024 * 1024):.1f} MB"
+
+
+_SLUG_INVALID_RE = re.compile(r"[^-a-z0-9_]+")
+
+
+def _slugify(text: str) -> str:
+    slug = _SLUG_INVALID_RE.sub("-", text.lower()).strip("-")
+    return slug or "file"
+
+
+def _guess_mimetype_from_bytes(data: bytes) -> str | None:
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith(b"%PDF-"):
+        return "application/pdf"
+    return None
 
 
 def _normalize_phone(value: Any) -> str | None:
