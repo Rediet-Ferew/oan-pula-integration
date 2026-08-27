@@ -47,6 +47,10 @@ class _FakeCursor:
             return (self.params[0],)
         if "FROM res_partner WHERE id = %s" in self.query and "woreda" in self.query:
             return (1,)
+        if "FROM gender_type" in self.query:
+            if self.params and self.params[0] in self.missing_lookup_values:
+                return None
+            return (1,)
         if "lower(code) = lower(%s)" in self.query:
             if self.params and self.params[0] in self.missing_lookup_values:
                 return None
@@ -60,6 +64,15 @@ def _location_payload(**overrides):
         "zone": "Jimma",
         "woreda": "Mana",
         "kebele": "Kela Guda",
+        "gender": "female",
+        "education": "read_write",
+        "martial_status": "single",
+        "is_psnp_user": "no",
+        "hh_income_type": "crop",
+        "size_of_family": 4,
+        "number_of_males_in_family": 2,
+        "number_of_females_in_family": 2,
+        "number_of_children_in_family": 1,
     }
     payload.update(overrides)
     return payload
@@ -215,6 +228,14 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                 "first_name_other": "Emily",
                 "family_name_other": "Garcia",
                 "gf_name_other": "Davis",
+                "education": "read_write",
+                "martial_status": "single",
+                "is_psnp_user": "no",
+                "hh_income_type": "crop",
+                "size_of_family": 4,
+                "number_of_males_in_family": 2,
+                "number_of_females_in_family": 2,
+                "number_of_children_in_family": 1,
                 "age": 30,
                 "land_information_ids": [
                     {"land_id": "LAND-1"},
@@ -514,6 +535,14 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                 "first_name_other": "Emily",
                 "family_name_other": "Garcia",
                 "gf_name_other": "Davis",
+                "education": "read_write",
+                "martial_status": "single",
+                "is_psnp_user": "no",
+                "hh_income_type": "crop",
+                "size_of_family": 4,
+                "number_of_males_in_family": 2,
+                "number_of_females_in_family": 2,
+                "number_of_children_in_family": 1,
                 "age": 30,
             },
             allow_updates=False,
@@ -598,6 +627,14 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                 "first_name_other": "Emily",
                 "family_name_other": "Garcia",
                 "gf_name_other": "Davis",
+                "education": "read_write",
+                "martial_status": "single",
+                "is_psnp_user": "no",
+                "hh_income_type": "crop",
+                "size_of_family": 4,
+                "number_of_males_in_family": 2,
+                "number_of_females_in_family": 2,
+                "number_of_children_in_family": 1,
                 "age": 30,
             },
             allow_updates=True,
@@ -683,6 +720,14 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                 "first_name_other": "Emily",
                 "family_name_other": "Garcia",
                 "gf_name_other": "Davis",
+                "education": "read_write",
+                "martial_status": "single",
+                "is_psnp_user": "no",
+                "hh_income_type": "crop",
+                "size_of_family": 4,
+                "number_of_males_in_family": 2,
+                "number_of_females_in_family": 2,
+                "number_of_children_in_family": 1,
                 "age": 30,
             },
             allow_updates=True,
@@ -918,6 +963,14 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
             "first_name_other": "Emily",
             "family_name_other": "Garcia",
             "gf_name_other": "Davis",
+            "education": "read_write",
+            "martial_status": "single",
+            "is_psnp_user": "no",
+            "hh_income_type": "crop",
+            "size_of_family": 4,
+            "number_of_males_in_family": 2,
+            "number_of_females_in_family": 2,
+            "number_of_children_in_family": 1,
             "age": 30,
         }
 
@@ -1044,6 +1097,14 @@ def _base_farmer_payload(**overrides):
         "first_name_other": "Emily",
         "family_name_other": "Garcia",
         "gf_name_other": "Davis",
+        "education": "read_write",
+        "martial_status": "single",
+        "is_psnp_user": "no",
+        "hh_income_type": "crop",
+        "size_of_family": 4,
+        "number_of_males_in_family": 2,
+        "number_of_females_in_family": 2,
+        "number_of_children_in_family": 1,
     }
     payload.update(overrides)
     return payload
@@ -1187,6 +1248,71 @@ class NewFarmerValidationRulesTests(unittest.TestCase):
 
     def test_non_amharic_primary_language_accepted_with_other_names(self):
         _validate_farmer_payload(_base_farmer_payload(primary_Language="wal"))
+
+    def test_rejects_missing_education(self):
+        with self.assertRaisesRegex(ValueError, "education"):
+            _validate_farmer_payload(_base_farmer_payload(education=None))
+
+    def test_rejects_missing_marital_status(self):
+        with self.assertRaisesRegex(ValueError, "martial_status"):
+            _validate_farmer_payload(_base_farmer_payload(martial_status=None))
+
+    def test_rejects_missing_psnp_value(self):
+        with self.assertRaisesRegex(ValueError, "is_psnp_user"):
+            _validate_farmer_payload(_base_farmer_payload(is_psnp_user=None))
+
+    def test_rejects_missing_hh_income_type(self):
+        with self.assertRaisesRegex(ValueError, "hh_income_type"):
+            _validate_farmer_payload(_base_farmer_payload(hh_income_type=None))
+
+    def test_rejects_missing_family_size_fields(self):
+        for field_name in (
+            "size_of_family",
+            "number_of_males_in_family",
+            "number_of_females_in_family",
+            "number_of_children_in_family",
+        ):
+            with self.assertRaisesRegex(ValueError, field_name):
+                _validate_farmer_payload(_base_farmer_payload(**{field_name: None}))
+
+    def test_rejects_negative_family_size_field(self):
+        with self.assertRaisesRegex(ValueError, "must not be negative"):
+            _validate_farmer_payload(_base_farmer_payload(number_of_children_in_family=-1))
+
+    def test_accepts_zero_family_size_fields(self):
+        _validate_farmer_payload(
+            _base_farmer_payload(
+                size_of_family=0,
+                number_of_males_in_family=0,
+                number_of_females_in_family=0,
+                number_of_children_in_family=0,
+            )
+        )
+
+    def test_partner_values_rejects_gender_not_in_gender_type_table(self):
+        writer = _Writer(_FakeCursor(missing_lookup_values={"nonbinary"}))
+
+        with self.assertRaisesRegex(ValueError, "gender is required and must be a valid gender_type value"):
+            writer._partner_values(_location_payload(gender="nonbinary"))
+
+    def test_partner_values_accepts_gender_found_in_gender_type_table(self):
+        writer = _Writer(_FakeCursor())
+
+        values = writer._partner_values(_location_payload(gender="female"))
+
+        self.assertEqual(values["gender"], "female")
+
+    def test_replace_many2many_requires_hh_income_type(self):
+        writer = _Writer(_FakeCursor())
+
+        with self.assertRaisesRegex(ValueError, "hh_income_type"):
+            writer.replace_many2many(10, {})
+
+    def test_replace_many2many_rejects_unmatched_hh_income_type(self):
+        writer = _Writer(_FakeCursor(missing_lookup_values={"not-a-real-code"}))
+
+        with self.assertRaisesRegex(ValueError, "Could not resolve g2p_hh_income"):
+            writer.replace_many2many(10, {"hh_income_type": "not-a-real-code"})
 
 
 class SlugifyTests(unittest.TestCase):

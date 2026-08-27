@@ -22,7 +22,7 @@ FILESTORE_ROOT = "/home/odoo-user/.local/share/Odoo/filestore"
 
 IMAGE_URL = "https://fastly.picsum.photos/id/866/200/300.jpg?hmac=rcadCENKh4rD6MAp6V_ma-AyWv641M4iiOpe1RyFHeI"
 
-SKIP_CLEANUP = True
+SKIP_CLEANUP = False
 
 RUN_ID = uuid.uuid4().hex[:10]
 
@@ -76,6 +76,14 @@ def base_farmer_payload(*, given, family, gf, farm_id, fan, land_information_ids
         "zone": "Gulele Subcity",
         "woreda": "Wereda 01",
         "kebele": "1",
+        "education": "read_write",
+        "martial_status": "single",
+        "is_psnp_user": "no",
+        "hh_income_type": "crop",
+        "size_of_family": 3,
+        "number_of_males_in_family": 2,
+        "number_of_females_in_family": 1,
+        "number_of_children_in_family": 0,
     }
     if land_information_ids:
         payload["land_information_ids"] = land_information_ids
@@ -205,5 +213,25 @@ try:
     print(f"\nSUCCESS -- created partner_ids={created_partner_ids}, farm_ids=[{farm_id_a}, {farm_id_b}]")
     if SKIP_CLEANUP:
         print("Records left in place (SKIP_CLEANUP=True) for inspection.")
+    else:
+        print("\n=== CLEANUP ===")
+        import os
+
+        with conn.cursor() as cur:
+            for pid in created_partner_ids:
+                cur.execute("SELECT id, relative_path FROM storage_file WHERE registrant_id = %s", (pid,))
+                for sf_id, relative_path in cur.fetchall():
+                    if relative_path:
+                        try:
+                            os.remove(f"{FILESTORE_ROOT}/odoo_dev/storage/{relative_path}")
+                        except FileNotFoundError:
+                            pass
+                cur.execute("DELETE FROM g2p_land_information WHERE partner_id = %s", (pid,))
+                cur.execute("DELETE FROM storage_file WHERE registrant_id = %s", (pid,))
+                cur.execute("DELETE FROM g2p_reg_id WHERE partner_id = %s", (pid,))
+                cur.execute("DELETE FROM g2p_phone_number WHERE partner_id = %s", (pid,))
+                cur.execute("DELETE FROM res_partner WHERE id = %s", (pid,))
+            conn.commit()
+        print(f"cleaned up partner_ids={created_partner_ids}")
 finally:
     conn.close()

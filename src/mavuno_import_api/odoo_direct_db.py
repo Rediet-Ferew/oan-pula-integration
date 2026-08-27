@@ -494,6 +494,10 @@ class _Writer:
             "g2p_kebele", "kebele", payload.get("kebele"), parent_column="woreda", parent_id=woreda_id
         )
 
+        gender_value = _selection(payload.get("gender"))
+        if not gender_value or not self._gender_value_exists(gender_value):
+            raise ValueError(f"gender is required and must be a valid gender_type value: {payload.get('gender')!r}")
+
         return {
             "company_id": self._default_company_id(),
             "name": name,
@@ -507,7 +511,7 @@ class _Writer:
             "first_name_other": _clean_text(payload.get("first_name_other")),
             "family_name_other": _clean_text(payload.get("family_name_other")),
             "gf_name_other": _clean_text(payload.get("gf_name_other")),
-            "gender": _selection(payload.get("gender")),
+            "gender": gender_value,
             "birthdate": birthdate,
             "birthdate_ec": birthdate_ec,
             "age_int": _to_int(payload.get("age")),
@@ -1102,14 +1106,25 @@ class _Writer:
 
     def replace_many2many(self, partner_id: int, payload: dict[str, Any]) -> None:
         mappings = [
-            ("hh_income_type", "g2p_hh_income", "g2p_hh_income_res_partner_rel", "g2p_hh_income_id"),
-            ("type_of_machinery", "g2p_machinery", "g2p_machinery_res_partner_rel", "g2p_machinery_id"),
-            ("finance_accesses", "g2p_finance_access", "g2p_finance_access_res_partner_rel", "g2p_finance_access_id"),
+            ("hh_income_type", "g2p_hh_income", "g2p_hh_income_res_partner_rel", "g2p_hh_income_id", True),
+            ("type_of_machinery", "g2p_machinery", "g2p_machinery_res_partner_rel", "g2p_machinery_id", False),
+            (
+                "finance_accesses",
+                "g2p_finance_access",
+                "g2p_finance_access_res_partner_rel",
+                "g2p_finance_access_id",
+                False,
+            ),
         ]
-        for payload_key, lookup_table, rel_table, rel_column in mappings:
+        for payload_key, lookup_table, rel_table, rel_column, required in mappings:
             if not _has_value(payload.get(payload_key)):
+                if required:
+                    raise ValueError(f"Farmer payload must include {payload_key}.")
                 continue
-            ids = [self._resolve_lookup(lookup_table, value) for value in _split_codes(payload.get(payload_key))]
+            ids = [
+                self._resolve_lookup(lookup_table, value, required=required)
+                for value in _split_codes(payload.get(payload_key))
+            ]
             ids = [value for value in ids if value]
             self.cursor.execute(f"DELETE FROM {rel_table} WHERE res_partner_id = %s", (partner_id,))
             for lookup_id in ids:
@@ -1236,6 +1251,10 @@ class _Writer:
             raise ValueError("No res_users row with login='admin' exists; cannot set storage_file.verified_by.")
         return row[0]
 
+    def _gender_value_exists(self, value: str) -> bool:
+        self.cursor.execute("SELECT id FROM gender_type WHERE lower(value) = lower(%s) LIMIT 1", (value,))
+        return self.cursor.fetchone() is not None
+
     def _partner_woreda_id(self, partner_id: int) -> int | None:
         self.cursor.execute("SELECT woreda FROM res_partner WHERE id = %s", (partner_id,))
         row = self.cursor.fetchone()
@@ -1343,16 +1362,34 @@ def _validate_farmer_payload(payload: dict[str, Any]) -> None:
         )
 
     education = payload.get("education")
-    if education and _normalize_education(education) not in _EDUCATION_VALUES:
-        raise ValueError(f"education must be one of {sorted(_EDUCATION_VALUES)}: {education!r}")
+    if not education or _normalize_education(education) not in _EDUCATION_VALUES:
+        raise ValueError(f"education is required and must be one of {sorted(_EDUCATION_VALUES)}: {education!r}")
 
     marital_status = payload.get("martial_status")
-    if marital_status and _selection(marital_status) not in _MARITAL_STATUS_VALUES:
-        raise ValueError(f"martial_status must be one of {sorted(_MARITAL_STATUS_VALUES)}: {marital_status!r}")
+    if not marital_status or _selection(marital_status) not in _MARITAL_STATUS_VALUES:
+        raise ValueError(
+            f"martial_status is required and must be one of {sorted(_MARITAL_STATUS_VALUES)}: {marital_status!r}"
+        )
 
     psnp_raw = payload.get("is_psnp_user")
-    if psnp_raw is not None and _to_bool(psnp_raw) is None:
-        raise ValueError(f"is_psnp_user must be a valid yes/no value: {psnp_raw!r}")
+    if _to_bool(psnp_raw) is None:
+        raise ValueError(f"is_psnp_user is required and must be a valid yes/no value: {psnp_raw!r}")
+
+    if not _has_value(payload.get("hh_income_type")):
+        raise ValueError("Farmer payload must include hh_income_type.")
+
+    for field_name in (
+        "size_of_family",
+        "number_of_males_in_family",
+        "number_of_females_in_family",
+        "number_of_children_in_family",
+    ):
+        raw_value = payload.get(field_name)
+        value = _to_int(raw_value)
+        if raw_value in (None, "") or value is None:
+            raise ValueError(f"Farmer payload must include {field_name} as a whole number.")
+        if value < 0:
+            raise ValueError(f"{field_name} must not be negative: {value}")
 
     raw_age = payload.get("age")
     age = _to_int(raw_age)

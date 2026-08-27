@@ -88,6 +88,14 @@ def _valid_payload(**overrides):
         "first_name_other": "Emily",
         "family_name_other": "Garcia",
         "gf_name_other": "Davis",
+        "education": "read_write",
+        "martial_status": "single",
+        "is_psnp_user": "no",
+        "hh_income_type": "crop",
+        "size_of_family": 4,
+        "number_of_males_in_family": 2,
+        "number_of_females_in_family": 2,
+        "number_of_children_in_family": 1,
     }
     payload.update(overrides)
     return payload
