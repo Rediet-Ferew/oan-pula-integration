@@ -7,21 +7,29 @@ name = "mavuno-import-api"
 version = "0.1.0"
 description = "FastAPI batch import API for Mavuno into OpenG2P ATI"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = [
   "celery[redis]>=5.3,<6",
   "fastapi>=0.110,<1",
   "uvicorn[standard]>=0.29,<1",
   "psycopg[binary]>=3.1,<4",
   "boto3>=1.34,<2",
+  "httpx>=0.27,<1",
+  "pydantic>=2.8,<3",
+  "pydantic-settings>=2.4,<3",
+  "sqlalchemy>=2.0.30,<3",
 ]
 
 [project.scripts]
 mavuno-import-api = "mavuno_import_api.main:run"
 mavuno-retry-failed-images = "mavuno_import_api.retry_failed_images:main"
+mavuno-gen2-crosswalk = "mavuno_import_api.gen2.crosswalk.loader:main"
+mavuno-failed-profile-report = "mavuno_import_api.failed_profile_report:main"
 
 [dependency-groups]
-dev = []
+dev = [
+  "pytest>=8.3",
+]
 
 [tool.uv]
 package = true
@@ -31,3 +39,6 @@ package = true
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"mavuno_import_api.gen2" = ["data/*", "examples/*.json"]

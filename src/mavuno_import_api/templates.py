@@ -80,7 +80,7 @@ FARMER_TEMPLATE = {
     },
     "livelihood": {
         "farming_type": "mixed_farming",
-        "income_sources": ["crop_sale", "livestock_sale"],
+        "income_sources": ["crop", "livestock"],
         "other_income_source": None,
     },
     "production": {
@@ -145,7 +145,7 @@ ADDITIONAL_FARMER_TEMPLATE = {
     },
     "livelihood": {
         "farming_type": "mixed_farming",
-        "income_sources": ["crop_sale", "livestock_sale"],
+        "income_sources": ["crop", "livestock"],
         "other_income_source": None,
     },
     "production": {
@@ -233,7 +233,7 @@ SECOND_ADDITIONAL_FARMER_TEMPLATE = {
     },
     "livelihood": {
         "farming_type": "crop_farming",
-        "income_sources": ["crop_sale"],
+        "income_sources": ["crop"],
         "other_income_source": None,
     },
     "production": {
@@ -262,6 +262,9 @@ SECOND_ADDITIONAL_FARMER_TEMPLATE = {
 }
 
 RECORD_PAYLOAD_TEMPLATE = {
+    "source_metadata": {
+        "farm_id": "ET-a043bae1603803a8-1",
+    },
     "submission": {
         "submitted_at": "2026-03-19T10:00:00Z",
         "enumerator": {

@@ -15,6 +15,19 @@ class MavunoHealthResponse(BaseModel):
     detail: str | None = None
 
 
+class MavunoStatusGroup(BaseModel):
+    total: int
+    counts: dict[str, int]
+
+
+class MavunoStatusSummary(BaseModel):
+    source: Literal["mavuno"] = "mavuno"
+    generated_at: datetime
+    imports: MavunoStatusGroup
+    image_actions: MavunoStatusGroup
+    staging_records: MavunoStatusGroup
+
+
 class MavunoImporterInfo(BaseModel):
     import_xmlid: str
     importer_id: int

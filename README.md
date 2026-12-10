@@ -88,14 +88,20 @@ starting the API.
 ## Endpoints
 
 - `GET /mavuno/health`
+- `GET /mavuno/status` (small browser dashboard)
+- `GET /mavuno/status/summary` (aggregate status counts)
 - `GET /mavuno/importer`
 - `GET /mavuno/imports/template`
 - `POST /mavuno/imports/batch`
 
-`GET /mavuno/importer`, `GET /mavuno/imports/template`, and
-`POST /mavuno/imports/batch` require the `X-Mavuno-Api-Key` header when
+`GET /mavuno/importer`, `GET /mavuno/imports/template`,
+`GET /mavuno/status/summary`, and `POST /mavuno/imports/batch` require the `X-Mavuno-Api-Key` header when
 `MAVUNO_API_KEY` is configured. `GET /mavuno/health` stays public for uptime
 checks.
+
+Open `/mavuno/status` in a browser to see aggregate import, image-processing,
+and staging statuses. If API-key authentication is enabled, enter the key in
+the dashboard; it is sent only as a request header and is not persisted.
 
 Example:
 
@@ -370,3 +376,22 @@ Remove the database volume too:
 ```powershell
 docker compose down -v
 ```
+
+## Sending to the Gen 2 registry
+
+Set `MAVUNO_IMPORT_WRITE_TARGET=gen2_intake` and the `MAVUNO_GEN2_*` values listed in
+`.env.example`. Any other target writes to Odoo as before.
+
+| Record | What the service sends | When it is in the register |
+|---|---|---|
+| New farmer | An intake form submission | Once the form is approved |
+| Registered farmer | A change request per section that differs | Once each is approved |
+| Additional household farmer | An intake form, after the head is registered | Once the form is approved |
+
+- The service account needs the Keycloak roles **Intake Officer** and **Data Editor**, and a
+  first or last name. `scripts/local_gen2_setup.sh` sets one up on a local registry.
+- The registry's database is only read.
+- The service keeps its own tables in the schema `pula_gen2`, created on first start.
+- Start it with `docker compose --profile gen2 up -d`: the profile adds the scheduler (`beat`),
+  which retries failures and follows approvals. Without it records stay where they are.
+- Run the tests with `python -m pytest tests`.

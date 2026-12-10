@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from functools import lru_cache
 import os
+import re
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -15,6 +16,11 @@ def _env_int(name: str, default: int) -> int:
     if value is None:
         return default
     return int(value)
+
+
+def _env_name_set(name: str) -> frozenset[str]:
+    value = os.getenv(name) or ""
+    return frozenset(part.strip().lower() for part in re.split(r"[,;]", value) if part.strip())
 
 
 def _env_float(name: str, default: float) -> float:
@@ -70,6 +76,7 @@ class Settings:
     odoo_password: str
     storage_file_direct_write_enabled: bool
     odoo_filestore_root: str
+    relaxed_validations: frozenset[str] = frozenset()
 
     @property
     def database_configured(self) -> bool:
@@ -157,4 +164,5 @@ def get_settings() -> Settings:
         odoo_password=os.getenv("ODOO_PASSWORD", ""),
         storage_file_direct_write_enabled=_env_bool("MAVUNO_STORAGE_FILE_DIRECT_WRITE_ENABLED", False),
         odoo_filestore_root=os.getenv("MAVUNO_ODOO_FILESTORE_ROOT", "~/.local/share/Odoo/filestore"),
+        relaxed_validations=_env_name_set("MAVUNO_RELAXED_VALIDATIONS"),
     )

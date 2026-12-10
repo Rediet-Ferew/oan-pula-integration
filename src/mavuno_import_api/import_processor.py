@@ -135,6 +135,12 @@ def process_intake_record(intake_id: int, settings: Settings | None = None) -> P
                 partner_id=imported.partner_id,
                 mapped_payload=mapped_payload,
             )
+            for member_id, member_payload in imported.member_farmers:
+                queued_actions.extend(_queue_image_actions(
+                    database, settings=settings, batch_reference=intake.batch_reference,
+                    record_id=intake.record_id, intake_id=intake_id,
+                    partner_id=member_id, mapped_payload=member_payload,
+                ))
             image_counts = _process_image_actions(
                 queued_actions,
                 database=database,

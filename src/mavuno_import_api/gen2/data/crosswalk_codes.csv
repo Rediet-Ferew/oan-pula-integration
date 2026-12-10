@@ -1,0 +1,108 @@
+attribute_id,pula_code,mds_value_code,note
+GENDER,male,MALE,in ETH-OAN pack
+GENDER,female,FEMALE,in ETH-OAN pack
+MARITAL_STATUS,single,SINGLE,in ETH-OAN pack
+MARITAL_STATUS,married,MARRIED,in ETH-OAN pack
+MARITAL_STATUS,divorced,DIVORCED,in ETH-OAN pack
+MARITAL_STATUS,widowed,WIDOWED,in ETH-OAN pack
+EDUCATION_LEVEL,read_write,CAN_READ_AND_WRITE,in ETH-OAN pack
+EDUCATION_LEVEL,read_and_write,CAN_READ_AND_WRITE,in ETH-OAN pack
+EDUCATION_LEVEL,can_read_write,CAN_READ_AND_WRITE,in ETH-OAN pack
+EDUCATION_LEVEL,intermediary,INTERMEDIARY,in ETH-OAN pack
+EDUCATION_LEVEL,illiterate,ILLITERATE,in ETH-OAN pack; meaning needs ATI sign-off
+EDUCATION_LEVEL,basic,BASIC,in ETH-OAN pack; meaning needs ATI sign-off
+EDUCATION_LEVEL,higher_education,HIGHER_EDUCATION,in ETH-OAN pack; meaning needs ATI sign-off
+SOURCE_OF_INCOME,crop,SOI_CROP_PRODUCTION,in ETH-OAN pack
+SOURCE_OF_INCOME,crop_production,SOI_CROP_PRODUCTION,in ETH-OAN pack
+SOURCE_OF_INCOME,livestock,SOI_LIVESTOCK_PRODUCTION,in ETH-OAN pack
+SOURCE_OF_INCOME,livestock_production,SOI_LIVESTOCK_PRODUCTION,in ETH-OAN pack
+SOURCE_OF_INCOME,gov_ngo,SOI_GOVERNMENT_NGO_SUPPORT,in ETH-OAN pack
+SOURCE_OF_INCOME,government_ngo_support,SOI_GOVERNMENT_NGO_SUPPORT,in ETH-OAN pack
+SOURCE_OF_INCOME,other,SOI_OTHERS,in ETH-OAN pack
+SOURCE_OF_INCOME,crop_sale,SOI_CROP_PRODUCTION,in ETH-OAN pack; meaning needs ATI sign-off
+SOURCE_OF_INCOME,government_support,SOI_GOVERNMENT_NGO_SUPPORT,in ETH-OAN pack; meaning needs ATI sign-off
+SOURCE_OF_INCOME,shop,SOI_OTHERS,in ETH-OAN pack; meaning needs ATI sign-off
+FARMING_TYPE,crop_farming,CROP,in ETH-OAN pack
+FARMING_TYPE,livestock_farming,LIVESTOCK,in ETH-OAN pack
+FARMING_TYPE,mixed_farming,MIXED,in ETH-OAN pack
+LAND_OWNERSHIP_TYPE,owner,OWNER,in ETH-OAN pack
+LAND_OWNERSHIP_TYPE,tenant,TENANT,in ETH-OAN pack
+LAND_OWNERSHIP_TYPE,rental,TENANT,in ETH-OAN pack
+LAND_OWNERSHIP_TYPE,renting,TENANT,in ETH-OAN pack
+LAND_OWNERSHIP_TYPE,crop_share,CROP_SHARE,in ETH-OAN pack
+LAND_OWNERSHIP_TYPE,crop_sharing,CROP_SHARE,in ETH-OAN pack
+LANGUAGE,am,AMHARIC,in ETH-OAN pack
+LANGUAGE,om,AFAAN_OROMO,in ETH-OAN pack
+LANGUAGE,sgw,GURAGIGNA,in ETH-OAN pack
+LANGUAGE,hdy,HADIYYISA,in ETH-OAN pack
+LANGUAGE,kbr,KAFI_NOONOO,in ETH-OAN pack
+LANGUAGE,sid,SIDAAMU_AFOO,in ETH-OAN pack
+LANGUAGE,ti,TIGRINYA,in ETH-OAN pack
+LANGUAGE,wal,WOLAYTTA,in ETH-OAN pack; meaning needs ATI sign-off
+LANGUAGE,stv,SILTE,in ETH-OAN pack; meaning needs ATI sign-off
+LANGUAGE,gmv,GAMO,in ETH-OAN pack; meaning needs ATI sign-off
+LANGUAGE,aa,AFAR,in ETH-OAN pack; meaning needs ATI sign-off
+LANGUAGE,so,SOMALI,in ETH-OAN pack; meaning needs ATI sign-off
+LANGUAGE,drs,GEDEO,in ETH-OAN pack; meaning needs ATI sign-off
+CROP_COMMODITY,wheat,CROP_BREAD_WHEAT,in ETH-OAN pack
+CROP_COMMODITY,bread_wheat,CROP_BREAD_WHEAT,in ETH-OAN pack
+CROP_COMMODITY,malt,CROP_MALT_BARLEY,in ETH-OAN pack
+CROP_COMMODITY,malt_barley,CROP_MALT_BARLEY,in ETH-OAN pack
+CROP_COMMODITY,nug,CROP_NOUG,in ETH-OAN pack
+CROP_COMMODITY,false_banana,CROP_ENSET,in ETH-OAN pack
+CROP_COMMODITY,korerima,CROP_KORARIMA,in ETH-OAN pack
+CROP_COMMODITY,unknown,CROP_OTHER,in ETH-OAN pack
+CROP_COMMODITY,other,CROP_OTHER,in ETH-OAN pack
+CROP_COMMODITY,teff,CROP_TEFF,in ETH-OAN pack
+CROP_COMMODITY,maize,CROP_MAIZE,in ETH-OAN pack
+CROP_COMMODITY,sesame,CROP_SESAME,in ETH-OAN pack
+CROP_COMMODITY,tomato,CROP_TOMATO,in ETH-OAN pack
+CROP_COMMODITY,onion,CROP_ONION,in ETH-OAN pack
+CROP_COMMODITY,avocado,CROP_AVOCADO,in ETH-OAN pack
+CROP_COMMODITY,banana,CROP_BANANA,in ETH-OAN pack
+CROP_COMMODITY,mango,CROP_MANGO,in ETH-OAN pack
+CROP_COMMODITY,soybean,CROP_SOYBEAN,in ETH-OAN pack
+LIVESTOCK_TYPE,cattle,LSTK_CATTLE,in ETH-OAN pack
+LIVESTOCK_TYPE,camel,LSTK_CAMEL,in ETH-OAN pack
+LIVESTOCK_TYPE,sheep,LSTK_SHEEP,in ETH-OAN pack
+LIVESTOCK_TYPE,goat,LSTK_GOAT,in ETH-OAN pack
+LIVESTOCK_TYPE,chicken,LSTK_CHICKEN,in ETH-OAN pack
+LIVESTOCK_TYPE,donkey,LSTK_DONKEY,in ETH-OAN pack
+LIVESTOCK_TYPE,horse,LSTK_HORSE,in ETH-OAN pack
+LIVESTOCK_TYPE,mule,LSTK_MULE,in ETH-OAN pack
+LIVESTOCK_TYPE,cow,LSTK_CATTLE,in ETH-OAN pack; meaning needs ATI sign-off
+LIVESTOCK_TYPE,ox,LSTK_CATTLE,in ETH-OAN pack; meaning needs ATI sign-off
+WATER_SOURCE,rainfall,WS_RAINFED,in ETH-OAN pack
+WATER_SOURCE,rainfed,WS_RAINFED,in ETH-OAN pack
+WATER_SOURCE,irrigation_ground,WS_IRRIGATION_GROUND,in ETH-OAN pack
+WATER_SOURCE,irrigation_surface,WS_IRRIGATION_SURFACE,in ETH-OAN pack
+WATER_SOURCE,well_water,WS_WELL_GROUND,in ETH-OAN pack
+WATER_SOURCE,water_harvesting,WS_WATER_HARVESTING,in ETH-OAN pack
+WATER_SOURCE,surface_water,WS_SURFACE_WATER,in ETH-OAN pack
+FARM_MACHINERY,tractor,MACH_TRACTOR,in ETH-OAN pack
+FARM_MACHINERY,combine,MACH_COMBINE,in ETH-OAN pack
+FARM_MACHINERY,combine_harvester,MACH_COMBINE,in ETH-OAN pack
+FARM_MACHINERY,thresher,MACH_THRESHER,in ETH-OAN pack
+FARM_MACHINERY,row_planter,MACH_ROW_PLANTER,in ETH-OAN pack
+FINANCE_ACCESS,loan,LOAN,in ETH-OAN pack
+FINANCE_ACCESS,insurance,INSURANCE,in ETH-OAN pack
+FINANCE_ACCESS,saving,SAVING,in ETH-OAN pack
+FINANCE_ACCESS,digital_banking,DIGITAL_BANKING,in ETH-OAN pack
+RELATIONSHIP,wife,SPOUSE,in ETH-OAN pack; meaning needs ATI sign-off
+RELATIONSHIP,husband,SPOUSE,in ETH-OAN pack; meaning needs ATI sign-off
+RELATIONSHIP,son,CHILD,in ETH-OAN pack; meaning needs ATI sign-off
+RELATIONSHIP,daughter,CHILD,in ETH-OAN pack; meaning needs ATI sign-off
+RELATIONSHIP,other,OTHER_RELATIVE,in ETH-OAN pack; meaning needs ATI sign-off
+RELATIONSHIP,brother,SIBLING,in ETH-OAN pack; meaning needs ATI sign-off
+RELATIONSHIP,sister,SIBLING,in ETH-OAN pack; meaning needs ATI sign-off
+RELATIONSHIP,member,OTHER_RELATIVE,in ETH-OAN pack; meaning needs ATI sign-off
+RELATIONSHIP,father,PARENT,in ETH-OAN pack; meaning needs ATI sign-off
+RELATIONSHIP,mother,PARENT,in ETH-OAN pack; meaning needs ATI sign-off
+LANGUAGE,"afaan_oromoo",AFAAN_OROMO,in ETH-OAN pack; language sent as a name in the ATI file
+LANGUAGE,"silt'e",SILTE,in ETH-OAN pack; language sent as a name in the ATI file
+LANGUAGE,"gurage",GURAGIGNA,in ETH-OAN pack; language sent as a name in the ATI file
+LANGUAGE,"wolaytta",WOLAYTTA,in ETH-OAN pack; language sent as a name in the ATI file
+LANGUAGE,"sidamo",SIDAAMU_AFOO,in ETH-OAN pack; language sent as a name in the ATI file
+LANGUAGE,"tigrinya",TIGRINYA,in ETH-OAN pack; language sent as a name in the ATI file
+LANGUAGE,"gamo",GAMO,in ETH-OAN pack; language sent as a name in the ATI file
+LANGUAGE,"somali",SOMALI,in ETH-OAN pack; language sent as a name in the ATI file

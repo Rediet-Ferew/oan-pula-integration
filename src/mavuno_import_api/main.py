@@ -9,7 +9,7 @@ from time import perf_counter
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from starlette.responses import JSONResponse
+from starlette.responses import HTMLResponse, JSONResponse
 import uvicorn
 
 from .config import get_settings
@@ -30,9 +30,11 @@ from .schemas import (
     MavunoLandInformationBatchUpdateRequest,
     MavunoLandInformationUpdateRequest,
     MavunoStorageInfo,
+    MavunoStatusSummary,
 )
 from .payload_mapper import map_land_information, normalize_batch_record, normalize_payload
 from .templates import build_template_response
+from .status_dashboard import render_status_dashboard
 
 
 settings = get_settings()
@@ -42,6 +44,13 @@ app = FastAPI(
     version="0.1.0",
     description="Chunked Mavuno batch import API for OpenG2P ATI.",
 )
+
+# The OAN farmer registry: its routes take over the import paths, so they are added first.
+GEN2 = settings.import_write_target == "gen2_intake"
+if GEN2:
+    from .gen2.api.app import install as install_gen2
+
+    install_gen2(app)
 
 
 def _decode_response_body(body: bytes) -> str:
@@ -71,7 +80,8 @@ async def log_api_responses(request: Request, call_next) -> Response:
         request.url.path,
         response.status_code,
         duration_ms,
-        _decode_response_body(body),
+        # A Gen 2 answer can hold farmers' ids and the reasons they were refused.
+        "<not logged>" if GEN2 else _decode_response_body(body),
     )
 
     return Response(
@@ -90,7 +100,8 @@ async def log_validation_error(request: Request, exc: RequestValidationError) ->
         _log_timestamp(),
         request.method,
         request.url.path,
-        exc.errors(),
+        # Without what was sent, which is personal data.
+        [{"loc": item.get("loc"), "msg": item.get("msg")} for item in exc.errors()] if GEN2 else exc.errors(),
     )
     return await request_validation_exception_handler(request, exc)
 
@@ -306,6 +317,27 @@ def health() -> MavunoHealthResponse:
         )
 
 
+@app.get("/mavuno/status", response_class=HTMLResponse, include_in_schema=False)
+def status_dashboard() -> HTMLResponse:
+    return HTMLResponse(render_status_dashboard())
+
+
+@app.get(
+    "/mavuno/status/summary",
+    response_model=MavunoStatusSummary,
+    dependencies=[Depends(require_api_key)],
+)
+def status_summary() -> MavunoStatusSummary:
+    try:
+        summary = _database().status_summary()
+        return MavunoStatusSummary(
+            generated_at=datetime.now(timezone.utc),
+            **summary,
+        )
+    except Exception as exc:
+        _raise_api_error(exc)
+
+
 @app.get("/mavuno/importer", response_model=MavunoStorageInfo, dependencies=[Depends(require_api_key)])
 def importer() -> MavunoStorageInfo:
     return MavunoStorageInfo(
@@ -460,6 +492,12 @@ def import_batch(payload: MavunoBatchImportRequest) -> MavunoBatchImportResponse
                                     mapped_payload=mapped_payload,
                                 )
                             )
+                            for member_id, member_payload in imported.member_farmers:
+                                queued_image_actions.extend(_queue_image_actions(
+                                    image_action_database, settings=settings,
+                                    batch_reference=payload.batch_reference, record_id=record.record_id,
+                                    intake_id=intake_id, partner_id=member_id, mapped_payload=member_payload,
+                                ))
                         chunk_succeeded += 1
                         chunk_results.append(
                             {

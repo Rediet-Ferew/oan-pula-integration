@@ -1,0 +1,262 @@
+[
+  {
+    "pula_id": "ET-0001-1",
+    "role": "head",
+    "payload": {
+      "schema_version": 1,
+      "pula_id": "ET-0001-1",
+      "actor": "Test Enumerator",
+      "sections": {
+        "farmer_household_lookup": [
+          {
+            "is_household_head": true
+          }
+        ],
+        "farmer_identity": [
+          {
+            "foundational_id": "111122223333",
+            "has_national_id": true,
+            "pula_id": "ET-0001-1",
+            "import_source": "PULA",
+            "enumerator_name": "Test Enumerator",
+            "enumerator_user_id": "enum-7",
+            "data_collection_date": "2026-08-13"
+          }
+        ],
+        "farmer_personal_details": [
+          {
+            "first_name": "Abebe",
+            "middle_name": "Kassa",
+            "last_name": "Tesfaye",
+            "first_name_local": "አበበ",
+            "middle_name_local": "ካሳ",
+            "last_name_local": "ተስፋዬ",
+            "language_spoken": "AMHARIC",
+            "local_language": "AMHARIC",
+            "gender": "MALE",
+            "birth_date": "1990-01-01",
+            "estimated_age": 36,
+            "marital_status": "MARRIED",
+            "farming_type": "MIXED",
+            "has_personal_phone": true
+          }
+        ],
+        "farmer_photo": [
+          {}
+        ],
+        "farmer_phones": [
+          {
+            "phone_number": "911000111",
+            "phone_type": "OTHER",
+            "country_code": "ET",
+            "is_primary": false
+          },
+          {
+            "phone_number": "922000222",
+            "phone_type": "PRIMARY",
+            "country_code": "ET",
+            "is_primary": true
+          }
+        ],
+        "farmer_socio_economic_health": [
+          {
+            "is_farmer": true,
+            "education_level": "INTERMEDIARY",
+            "income_sources": [
+              "SOI_CROP_PRODUCTION",
+              "SOI_LIVESTOCK_PRODUCTION"
+            ],
+            "is_psnp_user": false,
+            "disabled": false
+          }
+        ],
+        "household_information": [
+          {
+            "household_head": "Abebe Kassa Tesfaye",
+            "size_of_group": 3,
+            "number_of_male_members": 2,
+            "number_of_female_members": 1,
+            "other_farmer_in_household": true,
+            "other_land_owner": false
+          }
+        ],
+        "hh_members": [
+          {
+            "first_name": "Abebe",
+            "middle_name": "Kassa",
+            "last_name": "Tesfaye",
+            "gender": "MALE",
+            "birth_date": "1990-01-01",
+            "is_head": true
+          },
+          {
+            "first_name": "Almaz",
+            "middle_name": "Tesfaye",
+            "last_name": "Bekele",
+            "gender": "FEMALE",
+            "birth_date": "1992-09-01",
+            "is_head": false,
+            "relationship_to_the_head": "SPOUSE"
+          },
+          {
+            "first_name": "Dawit",
+            "middle_name": "Abebe",
+            "last_name": "Kassa",
+            "gender": "MALE",
+            "birth_date": "2018-01-20",
+            "is_head": false,
+            "relationship_to_the_head": "CHILD"
+          }
+        ],
+        "farmer_location": [
+          {
+            "geo_lowest_level_value_id": "ET08021918",
+            "geo_code_hierarchy_json": "{\"hierarchy\": [{\"level_mnemonic\": \"REGION\", \"level_value_id\": \"ET08\", \"level_value_mnemonic\": \"South Ethiopian\"}, {\"level_mnemonic\": \"ZONE\", \"level_value_id\": \"ET0802\", \"level_value_mnemonic\": \"Gamo\"}, {\"level_mnemonic\": \"WOREDA\", \"level_value_id\": \"ET080219\", \"level_value_mnemonic\": \"Mirab Abaya\"}, {\"level_mnemonic\": \"KEBELE\", \"level_value_id\": \"ET08021918\", \"level_value_mnemonic\": \"Menena\"}]}",
+            "longitude": 37.5,
+            "latitude": 6.1
+          }
+        ],
+        "farmer_lands": [
+          {
+            "land_ref": "land-1",
+            "land_id": "LAND-1",
+            "land_ownership_type": "OWNER",
+            "land_size": 1.25,
+            "unit": "HECTARE",
+            "land_kebele": "Menena",
+            "__woreda_id": "ET080219",
+            "certificate_storage_id": {
+              "__media_ref": "certificate-land-1"
+            }
+          }
+        ],
+        "farmer_crops_intake": [
+          {
+            "link_land_ref": "land-1",
+            "commodity": "CROP_BREAD_WHEAT",
+            "end_use": "FOOD_HUMAN_CONSUMPTION",
+            "planted_date": "2026-03-19"
+          }
+        ],
+        "farmer_farm_inputs_intake": [
+          {
+            "link_land_ref": "land-1",
+            "fertilizer_use": true,
+            "access_to_machinery": true,
+            "machinery_types": [
+              "MACH_TRACTOR"
+            ],
+            "machinery_type": "MACH_TRACTOR",
+            "water_sources": [
+              "WS_RAINFED"
+            ],
+            "water_source": "WS_RAINFED"
+          }
+        ],
+        "farmer_livestock_intake": [
+          {
+            "link_land_ref": "land-1",
+            "livestock_type": "LSTK_GOAT",
+            "head_count": 5
+          }
+        ],
+        "farmer_membership": [
+          {
+            "is_primary_cooperative_member": true,
+            "primary_cooperative_name": "COOP-9"
+          }
+        ],
+        "farmer_documents": [
+          {}
+        ]
+      }
+    }
+  },
+  {
+    "pula_id": "ET-0001-1-w",
+    "role": "additional_farmer",
+    "payload": {
+      "schema_version": 1,
+      "pula_id": "ET-0001-1-w",
+      "head_pula_id": "ET-0001-1",
+      "actor": "Test Enumerator",
+      "sections": {
+        "farmer_household_lookup": [
+          {
+            "is_household_head": false
+          }
+        ],
+        "farmer_identity": [
+          {
+            "rid": "11111111111111111111111111111",
+            "has_national_id": false,
+            "pula_id": "ET-0001-1-w",
+            "import_source": "PULA",
+            "enumerator_name": "Test Enumerator",
+            "enumerator_user_id": "enum-7",
+            "data_collection_date": "2026-08-13"
+          }
+        ],
+        "farmer_personal_details": [
+          {
+            "first_name": "Almaz",
+            "middle_name": "Tesfaye",
+            "last_name": "Bekele",
+            "first_name_local": "አልማዝ",
+            "middle_name_local": "ተስፋዬ",
+            "last_name_local": "በቀለ",
+            "language_spoken": "AMHARIC",
+            "local_language": "AMHARIC",
+            "gender": "FEMALE",
+            "birth_date": "1992-09-01",
+            "estimated_age": 34,
+            "marital_status": "MARRIED",
+            "farming_type": "CROP"
+          }
+        ],
+        "farmer_photo": [
+          {}
+        ],
+        "farmer_phones": [
+          {
+            "phone_number": "933000333",
+            "phone_type": "PRIMARY",
+            "country_code": "ET",
+            "is_primary": true
+          }
+        ],
+        "farmer_socio_economic_health": [
+          {
+            "is_farmer": true,
+            "education_level": "BASIC",
+            "income_sources": [
+              "SOI_CROP_PRODUCTION"
+            ],
+            "source_of_income": "SOI_CROP_PRODUCTION",
+            "is_psnp_user": false
+          }
+        ],
+        "household_information": [],
+        "hh_members": [],
+        "farmer_location": [
+          {
+            "geo_lowest_level_value_id": "ET08021918",
+            "geo_code_hierarchy_json": "{\"hierarchy\": [{\"level_mnemonic\": \"REGION\", \"level_value_id\": \"ET08\", \"level_value_mnemonic\": \"South Ethiopian\"}, {\"level_mnemonic\": \"ZONE\", \"level_value_id\": \"ET0802\", \"level_value_mnemonic\": \"Gamo\"}, {\"level_mnemonic\": \"WOREDA\", \"level_value_id\": \"ET080219\", \"level_value_mnemonic\": \"Mirab Abaya\"}, {\"level_mnemonic\": \"KEBELE\", \"level_value_id\": \"ET08021918\", \"level_value_mnemonic\": \"Menena\"}]}",
+            "longitude": 37.5,
+            "latitude": 6.1
+          }
+        ],
+        "farmer_lands": [],
+        "farmer_crops_intake": [],
+        "farmer_farm_inputs_intake": [],
+        "farmer_livestock_intake": [],
+        "farmer_membership": [
+          {}
+        ],
+        "farmer_documents": [
+          {}
+        ]
+      }
+    }
+  }
+]

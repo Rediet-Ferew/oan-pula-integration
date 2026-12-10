@@ -59,11 +59,7 @@ def remove_existing_land_certificate_images(payload: dict[str, Any], existing_la
 
     cleaned = deepcopy(payload)
     _remove_farmer_existing_land_certificate_images(cleaned.get("farmer") or cleaned.get("primary_farmer"), existing_land_ids)
-    for farmer in cleaned.get("additional_farmers") or []:
-        _remove_farmer_existing_land_certificate_images(farmer, existing_land_ids)
     _remove_legacy_existing_land_certificate_images(cleaned, existing_land_ids)
-    for farmer in cleaned.get("additional_farmers") or []:
-        _remove_legacy_existing_land_certificate_images(farmer, existing_land_ids)
     return cleaned
 
 

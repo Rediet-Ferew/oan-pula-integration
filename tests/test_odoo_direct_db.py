@@ -386,7 +386,7 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         class _SourceCursor(_FakeCursor):
             def fetchone(self):
                 if "g2p_import_source" in self.query:
-                    return ("odk",)
+                    return ("ODK", None)
                 return super().fetchone()
 
         cursor = _SourceCursor()
@@ -394,6 +394,30 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
 
         self.assertEqual(writer.partner_import_source(63), "odk")
         self.assertIn("partner.rec_import_source", cursor.query)
+
+    def test_partner_import_source_falls_back_to_jsonb_name(self):
+        class _SourceCursor(_FakeCursor):
+            def fetchone(self):
+                if "g2p_import_source" in self.query:
+                    return (None, {"en_US": "ODK", "fr_FR": "ODK"})
+                return super().fetchone()
+
+        cursor = _SourceCursor()
+        writer = _Writer(cursor)
+
+        self.assertEqual(writer.partner_import_source(63), "odk")
+
+    def test_partner_import_source_returns_none_when_missing(self):
+        class _SourceCursor(_FakeCursor):
+            def fetchone(self):
+                if "g2p_import_source" in self.query:
+                    return (None, None)
+                return super().fetchone()
+
+        cursor = _SourceCursor()
+        writer = _Writer(cursor)
+
+        self.assertIsNone(writer.partner_import_source(63))
 
     def test_upsert_ids_does_not_write_farmer_odk_ack_id_for_mavuno_source(self):
         cursor = _FakeCursor()
@@ -506,6 +530,8 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                     return None
                 if "FROM g2p_reg_id" in self.query:
                     return (63,)
+                if "rec_import_source" in self.query:
+                    return (None, None)
                 if "FROM res_partner" in self.query:
                     return ("LINK PATH FARMER",)
                 return None
@@ -597,8 +623,8 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
                     return None
                 if "FROM g2p_reg_id" in self.query:
                     return (63,)
-                if "g2p_import_source" in self.query:
-                    return ("odk",)
+                if "rec_import_source" in self.query:
+                    return ("odk", None)
                 if "FROM res_partner" in self.query:
                     return ("ODK SOURCE FARMER",)
                 return None
@@ -836,6 +862,19 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
         self.assertNotIn("land_certificate = %s", cursor.query)
         self.assertEqual(str(cursor.params[0]), "2.5")
 
+    def test_upsert_land_writes_zero_area_on_update(self):
+        cursor = _FakeCursor(rowcount=1)
+        writer = _Writer(cursor)
+
+        writer.upsert_land(10, [{"land_id": "LAND-1", "total_land_area": 0}])
+
+        self.assertIn("total_land_area = %s", cursor.query)
+        self.assertEqual(str(cursor.params[0]), "0")
+
+    def test_normalize_land_ownership_maps_crop_sharing_to_crop_share(self):
+        self.assertEqual(_normalize_land_ownership("Crop Sharing"), "crop_share")
+        self.assertEqual(_normalize_land_ownership("crop_share"), "crop_share")
+
     def test_ethiopian_birthdate_is_converted_to_gregorian(self):
         self.assertEqual(_ethiopian_to_gregorian("1987-10-11"), date(1995, 6, 18))
         self.assertEqual(_ethiopian_to_gregorian("2016-01-01"), date(2023, 9, 12))
@@ -864,8 +903,10 @@ class OdooDirectDatabaseMappingTests(unittest.TestCase):
 
     def test_normalizes_common_selection_aliases(self):
         self.assertEqual(_normalize_education("can_read_write"), "read_write")
+        self.assertEqual(_normalize_education("read_and_write"), "read_write")
+        self.assertEqual(_normalize_education("read_write"), "read_write")
         self.assertEqual(_normalize_education("intermediary (9-12)"), "intermediary")
-        self.assertEqual(_normalize_land_ownership("crop_sharing"), "crop_share")
+        self.assertEqual(_normalize_land_ownership("renting"), "tenant")
 
     def test_maps_land_certificate_and_narlais_match(self):
         self.assertIs(_land_certificate_provided({"land_certificate": True}), True)
@@ -1217,9 +1258,6 @@ class NewFarmerValidationRulesTests(unittest.TestCase):
 
     def test_rental_ownership_normalizes_to_tenant(self):
         self.assertEqual(_normalize_land_ownership("rental"), "tenant")
-
-    def test_crop_sharing_ownership_still_normalizes_to_crop_share(self):
-        self.assertEqual(_normalize_land_ownership("crop_sharing"), "crop_share")
 
     def test_rejects_missing_primary_language(self):
         payload = _base_farmer_payload(primary_Language=None)

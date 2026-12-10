@@ -1,0 +1,109 @@
+{
+  "batch_reference": "demo-create",
+  "records": [
+    {
+      "record_id": "mavuno-ET-DEMO-0001",
+      "payload": {
+        "source_metadata": {
+          "farm_id": "ET-DEMO-0001"
+        },
+        "submission": {
+          "submitted_at": "2026-08-13T16:31:21Z",
+          "enumerator": {
+            "name": "Demo Enumerator",
+            "external_id": "demo-1"
+          }
+        },
+        "household": {
+          "is_household_head": true,
+          "summary": {
+            "size_of_family": 1,
+            "number_of_children": 0,
+            "number_of_males": 1,
+            "number_of_females": 0
+          }
+        },
+        "farmer": {
+          "reference_id": "REF-DEMO-1",
+          "national_id": {
+            "type": "uid",
+            "value": "9001 0001 0001"
+          },
+          "names": {
+            "english": {
+              "given": "Demo",
+              "family": "Farmer",
+              "grandfather": "Example"
+            },
+            "amharic": {
+              "given": "አበበ",
+              "family": "ካሳ",
+              "grandfather": "ተስፋዬ"
+            }
+          },
+          "demographics": {
+            "gender": "male",
+            "birthdate": "1990-01-01",
+            "marital_status": "married",
+            "education": "basic",
+            "is_psnp_user": false
+          },
+          "contact": {
+            "has_personal_phone": true,
+            "phones": [
+              {
+                "number": "251911000901",
+                "type": "primary"
+              }
+            ]
+          },
+          "location": {
+            "region_code": "ET08",
+            "zone_code": "ET0802",
+            "woreda_code": "ET080219",
+            "kebele_code": "70203888013",
+            "coordinates": [
+              37.76,
+              6.29
+            ],
+            "primary_language_code": "am"
+          },
+          "livelihood": {
+            "farming_type": "mixed_farming",
+            "income_sources": [
+              "crop",
+              "livestock"
+            ]
+          },
+          "production": {
+            "land_information": [
+              {
+                "land_id": "DEMO-LAND-1",
+                "ownership_type": "owner",
+                "total_land_area": 1.25,
+                "kebele_code": "70203888013",
+                "certificate": true,
+                "land_certificate_image": {
+                  "filename": "land-certificate.png",
+                  "data_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+                }
+              }
+            ],
+            "crop_information": [
+              {
+                "crop_code": "wheat",
+                "crop_date": "2026-03-19"
+              }
+            ],
+            "livestock_information": [
+              {
+                "livestock_code": "goat",
+                "count": 3
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

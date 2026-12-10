@@ -1,6 +1,8 @@
+import os
 import unittest
 import json
 from pathlib import Path
+from unittest import mock
 
 from mavuno_import_api.payload_mapper import (
     _normalize_ownership_for_validation,
@@ -30,6 +32,7 @@ class PayloadMapperTests(unittest.TestCase):
         )
 
         payload = normalized["payload"]
+        self.assertEqual(payload["mavuno_source_metadata"]["farm_id"], "ET-a043bae1603803a8-1")
         self.assertEqual(payload["hh_is_household_head"], "yes")
         self.assertEqual(payload["given_name"], "ABEBE")
         self.assertEqual(payload["odk_reference_id"], "ABC-1234-5678-9012-3456-789012")
@@ -90,8 +93,46 @@ class PayloadMapperTests(unittest.TestCase):
         self.assertEqual(payload["birthdate"], "1996-09-01")
         self.assertNotIn("birthdate_ec", payload)
 
+    def test_structured_mixed_farming_income_maps_to_crop_and_livestock(self):
+        payload = normalize_payload(
+            {
+                "farmer": {
+                    "names": {"english": {"given": "HANA", "family": "MILLION"}},
+                    "livelihood": {"income_sources": ["mixed_farming", "crop"]},
+                }
+            }
+        )
+
+        self.assertEqual(payload["hh_income_type"], "crop livestock")
+
+    def test_legacy_mixed_farming_income_maps_to_crop_and_livestock(self):
+        payload = normalize_payload({"given_name": "HANA", "hh_income_type": "mixed_farming"})
+
+        self.assertEqual(payload["hh_income_type"], "crop livestock")
+
+    def test_government_ngo_support_income_maps_to_gov_ngo(self):
+        payload = normalize_payload(
+            {"given_name": "HANA", "hh_income_type": ["government_ngo_support", "gov_ngo"]}
+        )
+
+        self.assertEqual(payload["hh_income_type"], "gov_ngo")
+
+    def test_mixed_farming_type_does_not_change_explicit_income_sources(self):
+        payload = normalize_payload(
+            {"given_name": "HANA", "farming_type": "mixed_farming", "hh_income_type": "crop"}
+        )
+
+        self.assertEqual(payload["hh_income_type"], "crop")
+
 
 class LandItemValidationTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch(
+            "mavuno_import_api.payload_mapper._relaxed_validations", return_value=frozenset()
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _owner_item(self, **overrides):
         item = {
             "ownership_type": "owner",
@@ -113,6 +154,11 @@ class LandItemValidationTests(unittest.TestCase):
     def test_rental_is_accepted_as_a_valid_ownership_type(self):
         _validate_raw_land_item(self._owner_item(ownership_type="rental"))
 
+    def test_renting_maps_to_tenant_ownership(self):
+        mapped = map_land_information([self._owner_item(ownership_type="renting")])
+
+        self.assertEqual(mapped[0]["land_ownership"], "tenant")
+
     def test_owner_requires_land_id(self):
         with self.assertRaisesRegex(ValueError, "land_id"):
             _validate_raw_land_item(self._owner_item(land_id=None))
@@ -124,6 +170,17 @@ class LandItemValidationTests(unittest.TestCase):
     def test_owner_rejects_zero_area(self):
         with self.assertRaisesRegex(ValueError, "total_land_area greater than 0"):
             _validate_raw_land_item(self._owner_item(total_land_area=0))
+
+    def test_accepts_area_at_max(self):
+        _validate_raw_land_item(self._owner_item(total_land_area=50))
+
+    def test_owner_rejects_area_above_max(self):
+        with self.assertRaisesRegex(ValueError, "must not exceed 50 hectares"):
+            _validate_raw_land_item(self._owner_item(total_land_area=50.01))
+
+    def test_non_owner_rejects_area_above_max(self):
+        with self.assertRaisesRegex(ValueError, "must not exceed 50 hectares"):
+            _validate_raw_land_item({"ownership_type": "tenant", "total_land_area": 120, "land_id": "LAND-2"})
 
     def test_owner_requires_kebele(self):
         with self.assertRaisesRegex(ValueError, "kebele"):
@@ -147,7 +204,13 @@ class LandItemValidationTests(unittest.TestCase):
             _validate_raw_land_item({"ownership_type": "tenant", "total_land_area": None, "land_id": "LAND-2"})
 
     def test_non_owner_missing_land_id_warns_but_does_not_raise(self):
-        _validate_raw_land_item({"ownership_type": "crop_sharing", "total_land_area": 0.5})
+        _validate_raw_land_item({"ownership_type": "family_gift", "total_land_area": 0.5})
+
+    def test_rejects_crop_share_ownership(self):
+        for value in ("crop_share", "crop_sharing", "Crop Sharing"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "ownership_type must be one of"):
+                    _validate_raw_land_item({"ownership_type": value, "total_land_area": 0.5, "land_id": "LAND-2"})
 
     def test_map_land_information_raises_for_owner_missing_certificate(self):
         with self.assertRaisesRegex(ValueError, "certificate"):
@@ -156,11 +219,70 @@ class LandItemValidationTests(unittest.TestCase):
     def test_normalize_ownership_maps_rental_to_tenant(self):
         self.assertEqual(_normalize_ownership_for_validation("rental"), "tenant")
 
-    def test_normalize_ownership_maps_crop_sharing_to_crop_share(self):
-        self.assertEqual(_normalize_ownership_for_validation("crop_sharing"), "crop_share")
+    def test_normalize_ownership_maps_renting_to_tenant(self):
+        self.assertEqual(_normalize_ownership_for_validation("renting"), "tenant")
 
     def test_normalize_ownership_defaults_to_owner_when_missing(self):
         self.assertEqual(_normalize_ownership_for_validation(None), "owner")
+
+
+
+class RelaxedLandValidationTests(unittest.TestCase):
+    AREA = frozenset({"total_land_area"})
+    OWNERSHIP = frozenset({"ownership_type"})
+
+    def _owner_item(self, **overrides):
+        item = {
+            "ownership_type": "owner",
+            "total_land_area": 1.5,
+            "land_id": "LAND-1",
+            "kebele": "Sore",
+            "land_certificate_image": "https://example.test/cert.webp",
+        }
+        item.update(overrides)
+        return item
+
+    def test_zero_area_allowed_when_area_relaxed(self):
+        _validate_raw_land_item(self._owner_item(total_land_area=0), relaxed=self.AREA)
+        _validate_raw_land_item({"ownership_type": "tenant", "total_land_area": 0}, relaxed=self.AREA)
+
+    def test_area_relaxation_still_rejects_missing_negative_and_over_max(self):
+        for value in (None, -1, "0", 50.5):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    _validate_raw_land_item(self._owner_item(total_land_area=value), relaxed=self.AREA)
+
+    def test_zero_area_rejected_when_only_ownership_relaxed(self):
+        with self.assertRaisesRegex(ValueError, "total_land_area greater than 0"):
+            _validate_raw_land_item(self._owner_item(total_land_area=0), relaxed=self.OWNERSHIP)
+
+    def test_crop_sharing_allowed_when_ownership_relaxed(self):
+        for value in ("crop_share", "crop_sharing", "Crop Sharing"):
+            with self.subTest(value=value):
+                _validate_raw_land_item({"ownership_type": value, "total_land_area": 0.5}, relaxed=self.OWNERSHIP)
+
+    def test_crop_sharing_rejected_when_only_area_relaxed(self):
+        with self.assertRaisesRegex(ValueError, "ownership_type must be one of"):
+            _validate_raw_land_item({"ownership_type": "crop_sharing", "total_land_area": 0.5}, relaxed=self.AREA)
+
+    def test_crop_sharing_maps_to_crop_share(self):
+        with mock.patch(
+            "mavuno_import_api.payload_mapper._relaxed_validations", return_value=self.OWNERSHIP | self.AREA
+        ):
+            mapped = map_land_information([{"ownership_type": "Crop Sharing", "total_land_area": 0}])
+
+        self.assertEqual(mapped[0]["land_ownership"], "crop_share")
+        self.assertEqual(mapped[0]["total_land_area"], 0)
+
+    def test_settings_parse_relaxed_validations_env(self):
+        from mavuno_import_api.config import get_settings
+
+        get_settings.cache_clear()
+        self.addCleanup(get_settings.cache_clear)
+        with mock.patch.dict(os.environ, {"MAVUNO_RELAXED_VALIDATIONS": " Total_Land_Area ; ownership_type ,"}):
+            settings = get_settings()
+
+        self.assertEqual(settings.relaxed_validations, frozenset({"total_land_area", "ownership_type"}))
 
 
 if __name__ == "__main__":

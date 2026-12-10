@@ -44,6 +44,25 @@ services:
       redis:
         condition: service_started
 
+  # Only for MAVUNO_IMPORT_WRITE_TARGET=gen2_intake: docker compose --profile gen2 up -d
+  beat:
+    profiles: ["gen2"]
+    build: .
+    container_name: ${MAVUNO_BEAT_CONTAINER_NAME:-mavuno-import-beat}
+    env_file:
+      - .env
+    command: ["celery", "-A", "mavuno_import_api.celery_app:celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
+    networks:
+      - default
+      - odoo_network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
   redis:
     image: redis:7-alpine
     container_name: ${MAVUNO_REDIS_CONTAINER_NAME:-mavuno-import-redis}

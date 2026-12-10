@@ -1,0 +1,21 @@
+{
+  "batch_reference": "demo-land",
+  "records": [
+    {
+      "record_id": "mavuno-ET-DEMO-0001",
+      "farm_id": "ET-DEMO-0001",
+      "national_id": {
+        "type": "uid",
+        "value": "9001 0001 0001"
+      },
+      "land_information": [
+        {
+          "land_id": "DEMO-LAND-2",
+          "ownership_type": "tenant",
+          "total_land_area": 0.75,
+          "kebele_code": "70203888013"
+        }
+      ]
+    }
+  ]
+}

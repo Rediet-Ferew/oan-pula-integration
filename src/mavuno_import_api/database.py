@@ -75,6 +75,31 @@ class MavunoDatabase:
                 cursor.execute("SELECT 1")
                 cursor.fetchone()
 
+    def status_summary(self) -> dict[str, dict[str, Any]]:
+        """Return aggregate lifecycle counts without exposing record payloads."""
+        return {
+            "imports": self._status_counts(self.intake_table),
+            "image_actions": self._status_counts(self.image_action_table),
+            "staging_records": self._status_counts(self.table),
+        }
+
+    def _status_counts(self, table: str) -> dict[str, Any]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT to_regclass(%s)", (table,))
+                if cursor.fetchone()[0] is None:
+                    return {"total": 0, "counts": {}}
+                cursor.execute(
+                    f"""
+                    SELECT status, COUNT(*)
+                    FROM {table}
+                    GROUP BY status
+                    ORDER BY status
+                    """
+                )
+                counts = {str(status): int(count) for status, count in cursor.fetchall()}
+        return {"total": sum(counts.values()), "counts": counts}
+
     def ensure_schema(self) -> None:
         if not self.settings.database_create_tables:
             return

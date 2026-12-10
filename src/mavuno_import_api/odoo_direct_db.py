@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from copy import deepcopy
@@ -25,6 +25,7 @@ _RID_RE = re.compile(r"^\d{29}$")
 _FAN_RE = re.compile(r"^\d{16}$")
 _PHONE_RE = re.compile(r"^\+?251[79]\d{8}$")
 _DIGITS_RE = re.compile(r"\D+")
+_LOCATION_TABLES = {"g2p_region", "g2p_zone", "g2p_woreda", "g2p_kebele"}
 _FINALIZED_FARMER_ODK_ACK_RE = re.compile(r"^[A-Z]{3}-\d{4}-\d{4}-\d{4}-\d{4}-\d{6}$")
 _FINALIZED_FARMER_ODK_ACK_SQL_RE = r"^[A-Z]{3}-[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{6}$"
 IMPORT_SOURCE_CODE = "pula"
@@ -50,6 +51,7 @@ class DirectImportResult:
     created: bool
     skipped: bool = False
     reason: str | None = None
+    member_farmers: list[tuple[int, dict[str, Any]]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,10 @@ class OdooDirectDatabase:
             try:
                 with connection.cursor() as cursor:
                     helper = _Writer(cursor, self.settings)
+                    from .household_import import HouseholdImporter
+
+                    households = HouseholdImporter(helper)
+                    households.lock_identities(payload)
                     partner_id = helper.find_existing_partner(payload)
                     created = partner_id is None
                     finalized_ack_id = (
@@ -146,6 +152,11 @@ class OdooDirectDatabase:
                     ):
                         helper.replace_many2many(partner_id, payload)
                     helper.enqueue_farmer_id_generation(partner_id)
+                    member_farmers = []
+                    if _selection(payload.get("hh_is_household_head")) == "yes" and (
+                        update_fields is None or _should_update_field(update_fields, "hh_is_household_head")
+                    ):
+                        member_farmers = households.ensure_household(partner_id, payload)
 
                     cursor.execute("SELECT name FROM res_partner WHERE id = %s", (partner_id,))
                     row = cursor.fetchone()
@@ -154,7 +165,10 @@ class OdooDirectDatabase:
                 connection.rollback()
                 raise
 
-        return DirectImportResult(partner_id=partner_id, partner_name=row[0] if row else None, created=created)
+        return DirectImportResult(
+            partner_id=partner_id, partner_name=row[0] if row else None,
+            created=created, member_farmers=member_farmers,
+        )
 
     def existing_land_certificate_land_ids(self, payload: dict[str, Any]) -> set[str]:
         payload = deepcopy(payload)
@@ -420,7 +434,7 @@ class _Writer:
     def partner_import_source(self, partner_id: int) -> str | None:
         self.cursor.execute(
             """
-            SELECT lower(coalesce(src.code, src.name))
+            SELECT src.code, src.name
             FROM res_partner partner
             LEFT JOIN g2p_import_source src ON src.id = partner.rec_import_source
             WHERE partner.id = %s
@@ -428,7 +442,14 @@ class _Writer:
             (partner_id,),
         )
         row = self.cursor.fetchone()
-        return row[0] if row and row[0] else None
+        if not row:
+            return None
+        code, name = row
+        # `name` may come back as jsonb (translated field, e.g. {"en_US": "..."}) or as plain text.
+        if isinstance(name, dict):
+            name = name.get("en_US") or next(iter(name.values()), None)
+        value = code or name
+        return value.lower() if value else None
 
     def create_partner(self, payload: dict[str, Any]) -> int:
         values = self._partner_values(payload)
@@ -662,7 +683,10 @@ class _Writer:
                 self._create_storage_file(_land_certificate_payload(item), partner_id) if create_land_certificates else None
             )
             incoming_ownership = item.get("land_ownership") or item.get("hh_member_land_ownership")
-            incoming_total_area = item.get("total_land_area") or item.get("hh_member_total_land_area")
+            # Explicit None check: a relaxed-validation area of 0 must not fall through to the member key.
+            incoming_total_area = item.get("total_land_area")
+            if incoming_total_area is None:
+                incoming_total_area = item.get("hh_member_total_land_area")
             incoming_kebele = item.get("land_kebele") or item.get("hh_member_land_kebele")
             land_kebele_id = None
             if _has_value(incoming_kebele):
@@ -715,7 +739,7 @@ class _Writer:
                     continue
             insert_values = {
                 "ownership_type": values["ownership_type"] or "owner",
-                "total_land_area": values["total_land_area"] or Decimal("0"),
+                "total_land_area": values["total_land_area"] if values["total_land_area"] is not None else Decimal("0"),
                 "land_kebele": values["land_kebele"],
                 "land_certificate": values["land_certificate"],
                 "certficate_provided": values["certficate_provided"],
@@ -1186,6 +1210,27 @@ class _Writer:
         row = self.cursor.fetchone()
         if row:
             return row[0]
+        if table in _LOCATION_TABLES and re.fullmatch(r"(?:ET)?[0-9]+", value, re.IGNORECASE):
+            # Only relax numeric location codes after the original code/name lookup fails.
+            normalized_code = re.sub(r"^ET", "", value, flags=re.IGNORECASE).lstrip("0") or "0"
+            parent_filter = f"AND {parent_column} = %s" if parent_column is not None else ""
+            params = (normalized_code, parent_id) if parent_column is not None else (normalized_code,)
+            self.cursor.execute(
+                f"""
+                SELECT id FROM {table}
+                WHERE btrim(code) ~* '^(ET)?[0-9]+$'
+                  AND COALESCE(NULLIF(ltrim(regexp_replace(upper(btrim(code)), '^ET', ''), '0'), ''), '0') = %s
+                  {parent_filter}
+                ORDER BY id
+                LIMIT 2
+                """,
+                params,
+            )
+            matches = self.cursor.fetchall()
+            if len(matches) > 1:
+                raise ValueError(f"Ambiguous location code for {table}: {value} (multiple normalized matches)")
+            if matches:
+                return matches[0][0]
         if required:
             raise ValueError(f"Could not resolve {table} lookup value: {value}")
         return None
@@ -1296,8 +1341,8 @@ class _Writer:
         return self.cursor.fetchone()[0]
 
 
-def _validate_farmer_payload(payload: dict[str, Any]) -> None:
-    if not _mavuno_farm_id(payload):
+def _validate_farmer_payload(payload: dict[str, Any], *, require_mavuno_id: bool = True) -> None:
+    if require_mavuno_id and not _mavuno_farm_id(payload):
         raise ValueError("Farmer payload must include Mavuno Farmer ID in mavuno_source_metadata.farm_id.")
     if not _clean_text(payload.get("data_enumerator_name")):
         raise ValueError("Farmer payload must include data_enumerator_name.")
@@ -1514,7 +1559,7 @@ def _selection(value: Any) -> str | None:
 
 def _normalize_education(value: Any) -> str | None:
     text = _selection(value)
-    if text == "can_read_write":
+    if text in {"can_read_write", "read_and_write", "read_write"}:
         return "read_write"
     if text and text.startswith("intermediary"):
         return "intermediary"
@@ -1523,10 +1568,10 @@ def _normalize_education(value: Any) -> str | None:
 
 def _normalize_land_ownership(value: Any) -> str:
     text = _selection(value) or "owner"
-    if text == "crop_sharing":
-        return "crop_share"
-    if text == "rental":
+    if text in {"rental", "renting"}:
         return "tenant"
+    if text in {"crop_share", "crop_sharing"}:
+        return "crop_share"
     return text
 
 

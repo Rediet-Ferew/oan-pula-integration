@@ -5,32 +5,59 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-_LAND_OWNERSHIP_VALUES = {"owner", "tenant", "crop_share", "family_gift"}
+_LAND_OWNERSHIP_VALUES = {"owner", "tenant", "family_gift"}
+# Only accepted when "ownership_type" is listed in MAVUNO_RELAXED_VALIDATIONS.
+_RELAXED_LAND_OWNERSHIP_VALUES = {"crop_share"}
+MAX_LAND_AREA_HECTARES = 50
+
+# Field names that MAVUNO_RELAXED_VALIDATIONS understands.
+RELAX_TOTAL_LAND_AREA = "total_land_area"  # allows total_land_area == 0
+RELAX_OWNERSHIP_TYPE = "ownership_type"  # allows crop_share / crop_sharing
+
+
+def _relaxed_validations() -> frozenset[str]:
+    from .config import get_settings
+
+    return get_settings().relaxed_validations
 
 
 def _normalize_ownership_for_validation(value: Any) -> str:
     text = str(value or "").strip().lower().replace(" ", "_") or "owner"
-    if text == "crop_sharing":
-        return "crop_share"
-    if text == "rental":
+    if text in {"rental", "renting"}:
         return "tenant"
+    if text in {"crop_share", "crop_sharing"}:
+        return "crop_share"
     return text
 
 
-def _validate_raw_land_item(item: dict[str, Any]) -> None:
+def _validate_raw_land_item(item: dict[str, Any], relaxed: frozenset[str] | None = None) -> None:
     if not isinstance(item, dict):
         raise ValueError("Each land_information entry must be an object.")
+    if relaxed is None:
+        relaxed = _relaxed_validations()
+
+    allowed_ownership = set(_LAND_OWNERSHIP_VALUES)
+    if RELAX_OWNERSHIP_TYPE in relaxed:
+        allowed_ownership |= _RELAXED_LAND_OWNERSHIP_VALUES
 
     ownership_raw = item.get("ownership_type")
     ownership = _normalize_ownership_for_validation(ownership_raw)
-    if ownership not in _LAND_OWNERSHIP_VALUES:
+    if ownership not in allowed_ownership:
         raise ValueError(
-            f"land_information ownership_type must be one of {sorted(_LAND_OWNERSHIP_VALUES)}: {ownership_raw!r}"
+            f"land_information ownership_type must be one of {sorted(allowed_ownership)}: {ownership_raw!r}"
         )
 
     land_id = item.get("land_id")
     area = item.get("total_land_area")
-    has_positive_area = isinstance(area, (int, float)) and not isinstance(area, bool) and area > 0
+    is_number = isinstance(area, (int, float)) and not isinstance(area, bool)
+    if is_number and area == 0 and RELAX_TOTAL_LAND_AREA in relaxed:
+        has_positive_area = True  # zero area allowed by MAVUNO_RELAXED_VALIDATIONS
+    else:
+        has_positive_area = is_number and area > 0
+    if has_positive_area and area > MAX_LAND_AREA_HECTARES:
+        raise ValueError(
+            f"land_information total_land_area must not exceed {MAX_LAND_AREA_HECTARES} hectares: {area!r}"
+        )
 
     if ownership == "owner":
         if not land_id:
@@ -73,7 +100,9 @@ def normalize_batch_record(record: dict[str, Any]) -> dict[str, Any]:
 
 def normalize_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if LEGACY_TOP_LEVEL_KEYS & payload.keys():
-        return payload
+        normalized = dict(payload)
+        normalized["hh_income_type"] = _join_income_source_codes(payload.get("hh_income_type"))
+        return normalized
     if "farmer" in payload or "primary_farmer" in payload or "submission" in payload or "household" in payload:
         return structured_to_legacy_payload(payload)
     return payload
@@ -125,6 +154,7 @@ def _map_additional_farmer(farmer: dict[str, Any]) -> dict[str, Any]:
     mapped = _map_farmer(farmer, is_member=True)
     mapped["household_relationship"] = farmer.get("relationship_to_head")
     mapped["membership_reference_id"] = farmer.get("membership_reference_id")
+    mapped["mavuno_source_metadata"] = farmer.get("source_metadata") or {}
     mapped["hh_is_household_head"] = to_yes_no(farmer.get("is_household_head", False))
     return mapped
 
@@ -171,7 +201,7 @@ def _map_farmer(farmer: dict[str, Any], is_member: bool) -> dict[str, Any]:
         "martial_status": demographics.get("marital_status"),
         "education": demographics.get("education"),
         "is_psnp_user": to_yes_no(demographics.get("is_psnp_user")),
-        "hh_income_type": _join_codes(livelihood.get("income_sources")),
+        "hh_income_type": _join_income_source_codes(livelihood.get("income_sources")),
         "other_income_type": livelihood.get("other_income_source"),
         "is_member_of_primary_cooperative": to_yes_no(
             (memberships.get("primary_cooperative") or {}).get("is_member")
@@ -276,10 +306,11 @@ def _map_land_information(items: list[dict[str, Any]], is_member: bool) -> list[
     mapped = []
     for item in items:
         _validate_raw_land_item(item)
+        ownership = _normalize_ownership_for_validation(item.get("ownership_type"))
         if is_member:
             mapped.append(
                 {
-                    "hh_member_land_ownership": item.get("ownership_type"),
+                    "hh_member_land_ownership": ownership,
                     "hh_member_total_land_area": item.get("total_land_area"),
                     "hh_member_land_id": item.get("land_id"),
                     "hh_member_land_kebele": _first_present(item, "kebele_code", "kebele"),
@@ -292,7 +323,7 @@ def _map_land_information(items: list[dict[str, Any]], is_member: bool) -> list[
         else:
             mapped.append(
                 {
-                    "land_ownership": item.get("ownership_type"),
+                    "land_ownership": ownership,
                     "total_land_area": item.get("total_land_area"),
                     "land_id": item.get("land_id"),
                     "land_kebele": _first_present(item, "kebele_code", "kebele"),
@@ -353,6 +384,7 @@ def _map_other_household_member(member: dict[str, Any]) -> dict[str, Any]:
     names = member.get("names") or {}
     return {
         "name": names.get("english_full_name"),
+        "membership_reference_id": member.get("membership_reference_id") or member.get("reference_id"),
         "name_amharic": names.get("amharic_full_name"),
         "name_other": names.get("other_full_name"),
         "gender": member.get("gender"),
@@ -403,6 +435,33 @@ def _join_codes(values: Any) -> str | None:
         cleaned = [str(value) for value in values if value not in (None, "")]
         return " ".join(cleaned) if cleaned else None
     return str(values)
+
+
+def _join_income_source_codes(values: Any) -> str | None:
+    """Map Mavuno's mixed-farming income option to Odoo's two income lookups."""
+    if values is None:
+        return None
+
+    raw_values = values.split() if isinstance(values, str) else values
+    if not isinstance(raw_values, list):
+        raw_values = [raw_values]
+
+    codes: list[str] = []
+    for value in raw_values:
+        if value in (None, ""):
+            continue
+        normalized_value = str(value).strip().lower()
+        if normalized_value == "mixed_farming":
+            expanded = ("crop", "livestock")
+        elif normalized_value in {"government_ngo_support", "gov_ngo"}:
+            expanded = ("gov_ngo",)
+        else:
+            expanded = (str(value),)
+        for code in expanded:
+            if code not in codes:
+                codes.append(code)
+
+    return " ".join(codes) if codes else None
 
 
 def to_yes_no(value: Any) -> str | None:
