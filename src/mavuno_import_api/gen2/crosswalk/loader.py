@@ -2,14 +2,19 @@
 import argparse
 import csv
 import time
+from functools import lru_cache
 from pathlib import Path
 
+import httpx
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from ..config import get_settings
 from ..db import CrosswalkCode, CrosswalkGeo, ensure_schema, session_scope
+from ..registry.staff_api import StaffApi
 from .guard import invalid_codes
+from .locations import Locations
 from .table import Crosswalk, GeoRow
 
 # Every replica picks up a reload within this time.
@@ -31,10 +36,26 @@ def load(session: Session) -> Crosswalk:
     return table
 
 
+@lru_cache
+def locations() -> Locations | None:
+    """Master Data, when its address is set. It takes the service account's own sign-in."""
+    settings = get_settings()
+    if not settings.master_data_url:
+        return None
+    return Locations(StaffApi(settings, httpx.Client(), settings.master_data_url).call)
+
+
+def in_use(session: Session) -> Crosswalk:
+    """The tables, with the location ids and the codes the registry knows."""
+    table = load(session)
+    master = locations()
+    return master.apply(table) if master else table
+
+
 def cached(session: Session) -> Crosswalk:
     global _cache, _loaded_at
     if _cache is None or time.monotonic() - _loaded_at > CACHE_SECONDS:
-        table = load(session)
+        table = in_use(session)
         if bad := invalid_codes(table):
             # Fail closed: nothing else checks these on the way to the register.
             raise ValueError(f"crosswalk holds codes outside the ETH-OAN pack: {bad[:5]}")
@@ -45,6 +66,8 @@ def cached(session: Session) -> Crosswalk:
 def invalidate() -> None:
     global _cache
     _cache = None
+    if master := locations():
+        master.refresh()
 
 
 def _upsert(session: Session, model: type, rows: list[dict[str, object]], keys: list[str]) -> None:

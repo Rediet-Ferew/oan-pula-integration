@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 from sqlalchemy import select
 
-from ..crosswalk.loader import invalidate, load
+from ..crosswalk.loader import in_use, invalidate
 from ..db import Event, Submission, session_scope
 from ..queue.jobs import transition
 from ..states import REQUEUE_STATES, TERMINAL_STATES, TRACK_STATES, State
@@ -46,7 +46,7 @@ def cancel(submission_id: int, actor: str = "admin") -> dict[str, Any]:
 def crosswalk_reload() -> dict[str, int]:
     invalidate()
     with session_scope() as session:
-        table = load(session)
+        table = in_use(session)
     return {"codes": len(table.codes), "kebeles": len(table.geo_by_code)}
 
 

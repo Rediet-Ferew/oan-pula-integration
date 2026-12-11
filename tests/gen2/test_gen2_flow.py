@@ -109,6 +109,16 @@ def test_the_whole_form_survives_to_the_register(api, context, registry):
             "internal_record_id"], table
 
 
+def test_each_farmer_section_carries_the_whole_farmer(api, context, registry):
+    """The registry asks for a field, such as the education level, on the screen of its choice."""
+    register(api, context, registry)
+    saves = [payload for call, payload in registry.calls
+             if call == "save_intake_form_submission" and payload["section_register_id"] == FARMER]
+    assert len(saves) > 3
+    for payload in saves:
+        assert payload["section_payload"][0]["education_level"], payload["section_id"]
+
+
 def test_nothing_internal_is_sent(api, context, registry):
     register(api, context, registry)
     sent = str([payload for _, payload in registry.calls])
@@ -165,6 +175,87 @@ def test_a_refused_form_is_reported_and_leaves_no_draft(api, context, registry):
     assert "already registered" in row.error_detail
     assert registry.forms == {}
     assert api.get("/mavuno/imports/failures").json()[0]["error_code"] == "registry_rejected"
+
+
+LACKS = ("Cooperative and cluster membership: Member of a primary cooperative is required. Open "
+         "Cooperative and cluster membership, fill it in and save, then submit again.; Documents: Identity "
+         "document is required. Open Documents, add the file and save, then submit again.")
+
+
+def test_a_form_lacking_answers_is_left_as_a_draft_for_staff(api, context, registry):
+    registry.refuse["finalize"] = LACKS
+    result = post(api, single())[0]
+    drain(context)
+    row = get("ET-0002-1")
+    assert (row.state, row.error_code) == ("held_as_draft", "needs_completion")
+    assert "primary cooperative" in row.error_detail and len(registry.forms) == 1
+    calls = len(registry.calls)
+    drain(context)
+    assert len(registry.calls) == calls  # followed, and never sent again
+    status = api.get(f"/mavuno/imports/{result['intake_id']}").json()
+    assert status["submissions"][0]["state"] == "held_as_draft"
+    del registry.refuse["finalize"]
+    registry._finalize_intake_form_submission({"submission_id": next(iter(registry.forms))})  # staff
+    drain(context)
+    row = get("ET-0002-1")
+    assert (row.state, row.error_code) == ("pending_approval", None)
+    registry.approve_forms()
+    drain(context)
+    assert get("ET-0002-1").state == "registered"
+
+
+def test_a_disabled_farmer_is_left_as_a_draft_not_refused(api, context, registry):
+    """The registry then asks for the type and severity, which Pula does not collect."""
+    from gen2_registry import Refusal
+    real = registry._save_intake_form_submission
+
+    def save(payload):
+        if payload["section_id"] == "farmer_socio_economic_health":
+            raise Refusal("Socio-economic and health: Disability type is required. Fill it in before pressing "
+                          "Next.; Socio-economic and health: Disability severity is required. Fill it in before "
+                          "pressing Next.")
+        return real(payload)
+
+    registry._save_intake_form_submission = save
+    registry.refuse["finalize"] = LACKS
+    payload = single()
+    payload["farmer"]["demographics"]["is_disabled"] = True
+    post(api, payload)
+    drain(context)
+    assert get("ET-0002-1").state == "held_as_draft"
+    form = next(iter(registry.forms.values()))
+    farmer = next(iter(form["farmers"].values()))
+    assert farmer["disabled"] is True and farmer["income_sources"]  # nothing is lost
+
+
+def test_a_household_waits_for_its_heads_draft(api, context, registry):
+    from datetime import timedelta
+    registry.media["/cert-1.pdf"] = httpx.Response(200, content=PDF)
+    registry.refuse["finalize"] = LACKS
+    post(api, record())
+    drain(context)
+    with session_scope() as session:
+        for row in session.scalars(select(Submission)):
+            row.created_at -= timedelta(days=30)
+    drain(context)
+    assert (get("ET-0001-1").state, get("ET-0001-1-w").state) == ("held_as_draft", "waiting_for_head")
+
+
+def test_a_draft_staff_delete_ends_the_record(api, context, registry):
+    registry.refuse["finalize"] = LACKS
+    post(api, single())
+    drain(context)
+    with registry.engine.begin() as connection:
+        connection.exec_driver_sql("DELETE FROM g2p_intake_form_submissions")
+    drain(context)
+    assert get("ET-0002-1").state == "rejected"
+
+
+def test_a_form_also_refused_for_another_reason_is_rejected(api, context, registry):
+    registry.refuse["finalize"] = LACKS + "; Fayda ID: 444455556666 is already registered to X (FR-1)."
+    post(api, single())
+    drain(context)
+    assert get("ET-0002-1").state == "rejected" and registry.forms == {}
 
 
 def test_a_section_refused_part_way_leaves_no_draft(api, context, registry):
@@ -466,6 +557,51 @@ def test_the_primary_phone_moves(api, context, registry):
     drain(context)
     primary = [row["phone_number"] for row in registry.rows("g2p_register_farmer_phones") if row["is_primary"]]
     assert primary == ["944000444"]
+
+
+# Consent
+
+
+@pytest.fixture
+def consent(registry):
+    """A registry new enough to ask for the farmer's consent."""
+    tables = ("g2p_intake_form_farmers", "g2p_register_farmers")
+    with registry.engine.begin() as connection:
+        for table in tables:
+            connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN consent_form boolean")
+        connection.exec_driver_sql("""UPDATE g2p_register_sections SET section_ui_schema = jsonb_insert(
+            section_ui_schema::jsonb, '{panels,0,widgets,0}', '{"widget": "radio", "widget-data-path":
+            "a1a4d25a-1cd4-4356-abac-985a0b3c6bcd.consent_form"}') WHERE section_id = 'farmer_identity'""")
+    yield
+    with registry.engine.begin() as connection:
+        for table in tables:
+            connection.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN consent_form")
+
+
+def test_consent_is_sent_as_yes(api, context, registry, consent):
+    register(api, context, registry)
+    assert farmer_of(registry, "ET-0002-1")["consent_form"] is True
+
+
+def test_consent_is_left_out_where_the_registry_does_not_ask(api, context, registry):
+    register(api, context, registry)
+    post(api, changed(total_land_area=2.5))
+    drain(context)
+    assert "consent_form" not in str(registry.calls)
+    assert not any("consent" in str(warning) for warning in get("ET-0002-1").warnings)
+
+
+@pytest.mark.parametrize(("stored", "wanted"), [(None, True), (False, False)])
+def test_a_recorded_no_is_never_turned_into_a_yes(api, context, registry, consent, stored, wanted):
+    register(api, context, registry)
+    registry.update("g2p_register_farmers", farmer_of(registry, "ET-0002-1")["internal_record_id"],
+                    consent_form=stored)
+    post(api, changed(total_land_area=2.5))
+    drain(context)
+    registry.decide()
+    drain(context)
+    assert get("ET-0002-1").state == "registered"
+    assert farmer_of(registry, "ET-0002-1")["consent_form"] is wanted
 
 
 # Which farmer

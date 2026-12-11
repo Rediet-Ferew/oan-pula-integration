@@ -39,9 +39,9 @@ _AUTH_PREFIXES = ("AUT", "G2P-AUT", "IAM")
 
 
 class StaffApi:
-    def __init__(self, settings: Settings, client: httpx.Client) -> None:
+    def __init__(self, settings: Settings, client: httpx.Client, base_url: str = "") -> None:
         self.settings, self.client = settings, client
-        self.base_url = settings.staff_api_url.rstrip("/")
+        self.base_url = (base_url or settings.staff_api_url).rstrip("/")
         self._lock = threading.Lock()
         self._token: str | None = None
         self._expires_at = 0.0

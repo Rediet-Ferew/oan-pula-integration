@@ -5,6 +5,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from ..config import get_settings
+from ..crosswalk.locations import LocationsUnavailable
 from ..setup import ensure_ready
 from .routes_admin import dashboard_router
 from .routes_admin import router as admin_router
@@ -22,6 +23,11 @@ def install(app: FastAPI) -> None:
         if length and length.isdigit() and int(length) > get_settings().max_request_bytes:
             return JSONResponse(status_code=413, content={"detail": "Request is too large."})
         return await call_next(request)
+
+    @app.exception_handler(LocationsUnavailable)
+    async def locations_unavailable(request: Request, error: Exception) -> JSONResponse:
+        return JSONResponse(status_code=503, headers={"Retry-After": "60"}, content={
+            "detail": "The registry's Master Data cannot be read now. Send the batch again later."})
 
     app.include_router(imports_router)
     app.include_router(status_router)

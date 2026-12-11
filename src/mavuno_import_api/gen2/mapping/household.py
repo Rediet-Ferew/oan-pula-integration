@@ -48,8 +48,8 @@ def household_sections(record: FarmerRecord, head: dict[str, Any],
             "birth_date": birth.isoformat() if birth else None, "is_head": False,
             "relationship_to_the_head": mapper.code("RELATIONSHIP", member.relationship_to_head or "member",
                                                     f"{path}.relationship_to_head")}))
-    males = sum(member.get("gender") == "MALE" for member in members)
-    females = sum(member.get("gender") == "FEMALE" for member in members)
+    males = sum(str(member.get("gender")).upper() == "MALE" for member in members)
+    females = sum(str(member.get("gender")).upper() == "FEMALE" for member in members)
     summary = record.household.summary
     if summary.size_of_family is not None and summary.size_of_family != len(members):
         report.warn(Code.CONTRACT_INVALID, "household.summary.size_of_family",

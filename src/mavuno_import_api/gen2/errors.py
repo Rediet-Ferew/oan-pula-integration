@@ -20,6 +20,7 @@ class Code(StrEnum):
     IN_REGISTRY_REVIEW = "in_registry_review"
     REGISTRY_REJECTED = "registry_rejected"
     REVIEWER_REJECTED = "reviewer_rejected"
+    NEEDS_COMPLETION = "needs_completion"
     TRANSIENT = "transient"
 
 

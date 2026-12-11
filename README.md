@@ -390,8 +390,31 @@ Set `MAVUNO_IMPORT_WRITE_TARGET=gen2_intake` and the `MAVUNO_GEN2_*` values list
 
 - The service account needs the Keycloak roles **Intake Officer** and **Data Editor**, and a
   first or last name. `scripts/local_gen2_setup.sh` sets one up on a local registry.
+- A new farmer missing an answer the registry's form requires, such as memberships, is left there
+  as a draft (`held_as_draft`, with what is missing). Staff complete and submit it.
 - The registry's database is only read.
+- Coded values (gender, education, crops and so on) are sent as the registry's Master Data writes
+  them, read from the same address. A value it does not hold fails the record, naming the list;
+  unknown machinery is dropped with a warning. While Master Data has never answered, batches get 503.
+- Location ids come from the registry's Master Data (`MAVUNO_GEN2_MASTER_DATA_URL`), as registries
+  differ. Pula may write a kebele code with or without the leading zero, `ET` or `kebele-`.
 - The service keeps its own tables in the schema `pula_gen2`, created on first start.
 - Start it with `docker compose --profile gen2 up -d`: the profile adds the scheduler (`beat`),
   which retries failures and follows approvals. Without it records stay where they are.
 - Run the tests with `python -m pytest tests`.
+
+### The Pula approver
+
+A service account that approves what this service sent, so officers do not have to. It is off
+unless `MAVUNO_GEN2_APPROVER_ENABLED=true`, and must not be on in two services at once.
+
+| Record | Approved when | Otherwise |
+|---|---|---|
+| New farmer | It has a farm id, a location, and a national ID no other farmer holds | Left for an officer |
+| Update | It does not change the national ID or the farm id | Left for an officer |
+
+- It never rejects. What it did is in `pula_gen2.approver_review`.
+- It passes over anything this service did not send, whatever the record says.
+- Approvals go through AWE, which must list the account on both stages. A change request does not
+  tell AWE it came from Pula, so the account is listed on **every** farmer and household change
+  request. `scripts/local_gen2_approver.sh` sets this up on a local registry.

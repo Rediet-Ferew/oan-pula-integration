@@ -35,11 +35,15 @@ class Settings(BaseSettings):
     client_secret: SecretStr = SecretStr("")
     # The registry's database, read only: finding farmers and following what was sent.
     registry_database_url: str = ""
+    # The registry's Master Data API: the service sends the location ids it finds there. Left
+    # empty, it sends the ids of the ETH-OAN pack.
+    master_data_url: str = ""
     farmer_register_id: str = FARMER_REGISTER_ID
     farmer_intake_form_id: str = FARMER_INTAKE_FORM_ID
     track_interval_seconds: int = 30
 
-    # The Pula approver: a service account that decides AWE tasks. Off unless asked for.
+    # The Pula approver: a service account that approves what this service sent, new farmers and
+    # updates. Off unless asked for, and never on in two services at once.
     # It must not be the account that submits.
     approver_enabled: bool = False
     awe_url: str = "http://awe:8000"

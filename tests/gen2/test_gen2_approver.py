@@ -1,13 +1,16 @@
 """The Pula approver, against the registry's real tables and a stand-in for AWE."""
 import json
+import uuid
 
 import httpx
 import pytest
+from gen2_records import single
 from sqlalchemy import select, text
+from test_gen2_flow import changed, drain, get, post
 
-from mavuno_import_api.gen2.approver import AweClient, AweError, review, run_reviews
+from mavuno_import_api.gen2.approver import AweClient, review, review_change, run_reviews
 from mavuno_import_api.gen2.config import Settings
-from mavuno_import_api.gen2.db import ApproverReview, _session_maker, session_scope
+from mavuno_import_api.gen2.db import ApproverReview, Intake, Submission, _session_maker, session_scope
 
 GOOD = {"import_source": "PULA", "pula_id": "ET-1", "foundational_id": "111122223333", "rid": None,
         "geo_lowest_level_value_id": "ET08021918"}
@@ -41,8 +44,11 @@ class FakeAwe:
             return httpx.Response(200, json={"access_token": "t", "expires_in": 300})
         assert request.headers["authorization"] == "Bearer t"
         if request.method == "GET":
-            return httpx.Response(200, json={"items": self.tasks})
-        if self.fail:
+            page, size = (int(request.url.params[key]) for key in ("page", "page_size"))
+            assert size <= 100
+            return httpx.Response(200, json={"items": self.tasks[(page - 1) * size:page * size],
+                                             "pages": -(-len(self.tasks) // size) or 1})
+        if self.fail is True or self.fail == request.url.path.split("/")[-2]:
             return httpx.Response(409, text="state conflict")
         self.decided.append((request.url.path.split("/")[-2], json.loads(request.content)))
         return httpx.Response(201, json={})
@@ -59,7 +65,29 @@ def awe(database):
     return fake, client
 
 
-def intake(registry, submission_id, **values):
+def ledger(state="pending_approval", **delivery):
+    """A row of ours, with what it gave the registry."""
+    with session_scope() as session:
+        received = Intake(status="accepted", raw_payload={}, payload_sha256="x")
+        session.add(received)
+        session.flush()
+        session.add(Submission(intake_id=received.id, role="head", pula_id=f"ET-{uuid.uuid4()}",
+                               message_id=str(uuid.uuid4()), mapped_payload={}, state=state,
+                               delivery=delivery))
+
+
+def change(registry, request, *rows):
+    ledger(changes={"farmer_personal_details": {"id": request, "status": "PENDING"},
+                    "farmer_lands": {"id": None, "status": "REFUSED"}})
+    with registry.engine.begin() as connection:
+        connection.execute(text("INSERT INTO g2p_register_change_request_payloads "
+                                "(change_request_id, change_payload) VALUES (:id, :rows)"),
+                           {"id": request, "rows": json.dumps(rows)})
+
+
+def intake(registry, submission_id, ours=True, **values):
+    if ours:
+        ledger(submission_id=submission_id)
     row = {"submission_id": submission_id, "internal_record_id": submission_id[-8:], "created_by": "x",
            "last_approved_by": "x", "record_status": "ACTIVE", **GOOD, **values}
     names, binds = ", ".join(row), ", ".join(f":{key}" for key in row)
@@ -107,24 +135,97 @@ def test_a_duplicate_is_left_for_an_officer_and_never_rejected(awe, registry):
 
 
 def test_a_task_left_once_is_not_reviewed_again(awe, registry):
+    intake(registry, S1, geo_lowest_level_value_id=None)
     awe[0].tasks = [task("t1", S1)]
     assert run(awe, registry) == {"approved": 0, "left": 1}
     assert run(awe, registry) == {"approved": 0, "left": 0}
 
 
-def test_change_requests_are_left_to_officers(awe, registry):
-    awe[0].tasks = [task("t1", S1, kind="registry.change_request")]
-    assert run(awe, registry) == {"approved": 0, "left": 1}
+CHANGE = "registry.change_request"
+
+
+def test_our_update_is_approved(awe, registry):
+    change(registry, "c1", {"first_name": "Abebe", "foundational_id": None, "edit_action": "UPDATE"})
+    awe[0].tasks = [task("t1", "c1", kind=CHANGE)]
+    assert run(awe, registry) == {"approved": 1, "left": 0}
+
+
+@pytest.mark.parametrize("field", ["foundational_id", "rid", "pula_id", "has_national_id"])
+def test_a_change_of_identity_is_left_for_an_officer(field):
+    outcome = review_change([{"first_name": "Abebe"}, {field: "1"}])
+    assert outcome.approve is False and field in outcome.reason
+
+
+def test_an_update_with_nothing_on_it_is_left_for_an_officer():
+    assert review_change(None).approve is False and review_change([]).approve is False
+
+
+def test_what_we_did_not_send_is_passed_over_even_if_it_says_pula(awe, registry):
+    """And it is not noted: it may be ours, and not written down yet."""
+    intake(registry, S1, ours=False)
+    awe[0].tasks = [task("t1", S1), task("t2", "c9", kind=CHANGE)]
+    assert run(awe, registry) == {"approved": 0, "left": 0}
+    assert awe[0].decided == []
+    ledger(submission_id=S1)
+    assert run(awe, registry) == {"approved": 1, "left": 0}
+
+
+def test_an_id_of_ours_counts_only_for_its_own_kind(awe, registry):
+    change(registry, S1, {"first_name": "Abebe"})
+    intake(registry, S1, ours=False)
+    awe[0].tasks = [task("t1", S1)]
+    assert run(awe, registry) == {"approved": 0, "left": 0}
+
+
+def test_a_record_that_is_over_is_passed_over(awe, registry):
+    intake(registry, S1, ours=False)
+    ledger(state="rejected", submission_id=S1)
+    awe[0].tasks = [task("t1", S1)]
+    assert run(awe, registry) == {"approved": 0, "left": 0}
+
+
+def test_older_tasks_are_reached_past_the_first_page(awe, registry):
+    intake(registry, S1)
+    awe[0].tasks = [task(f"x{i}", f"someone-elses-{i}") for i in range(250)] + [task("t1", S1)]
+    assert run(awe, registry) == {"approved": 1, "left": 0}
+    assert [item[0] for item in awe[0].decided] == ["t1"]
+
+
+def test_one_refused_decision_does_not_hold_up_the_rest(awe, registry):
+    intake(registry, S1)
+    change(registry, "c1", {"first_name": "Abebe"})
+    awe[0].tasks = [task("t1", S1), task("t2", "c1", kind=CHANGE)]
+    awe[0].fail = "t1"
+    assert run(awe, registry) == {"approved": 1, "left": 0}
+    assert [item[0] for item in awe[0].decided] == ["t2"]
 
 
 def test_a_refused_decision_is_retried_next_time(awe, registry):
     intake(registry, S1)
     awe[0].tasks = [task("t1", S1)]
     awe[0].fail = True
-    with pytest.raises(AweError):
-        run(awe, registry)
+    assert run(awe, registry) == {"approved": 0, "left": 0}
     awe[0].fail = False
     assert run(awe, registry) == {"approved": 1, "left": 0}
+
+
+def test_it_approves_what_the_service_really_sends(api, context, awe, registry):
+    """A farmer, then an update, as the worker writes them down."""
+    post(api, single())
+    drain(context)
+    form = str(get("ET-0002-1").delivery["submission_id"])
+    awe[0].tasks = [task("t1", form)]
+    assert run(awe, registry) == {"approved": 1, "left": 0}
+    registry.approve_forms()
+    drain(context)
+    payload = changed(total_land_area=2.5)
+    payload["farmer"]["names"]["english"]["given"] = "Bekele"
+    post(api, payload)
+    drain(context)
+    sent = [str(row["change_request_id"]) for row in registry.pending()]
+    assert len(sent) == 3
+    awe[0].tasks = [task(f"u{i}", request, kind=CHANGE) for i, request in enumerate(sent)]
+    assert run(awe, registry) == {"approved": 3, "left": 0}
 
 
 def test_the_approver_is_off_unless_asked_for():

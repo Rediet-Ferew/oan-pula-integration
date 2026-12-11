@@ -45,7 +45,7 @@ def test_head_sections(crosswalk):
     head, wife = result.farmers
     sections = head.payload["sections"]
     identity = sections["farmer_identity"][0]
-    assert identity == {"foundational_id": "111122223333", "has_national_id": True, "pula_id": "ET-0001-1",
+    assert identity == {"consent_form": True, "foundational_id": "111122223333", "has_national_id": True, "pula_id": "ET-0001-1",
                         "import_source": "PULA", "enumerator_name": "Test Enumerator",
                         "enumerator_user_id": "enum-7", "data_collection_date": "2026-08-13"}
     assert sections["farmer_personal_details"][0]["middle_name"] == "Kassa"
@@ -53,7 +53,8 @@ def test_head_sections(crosswalk):
     assert sections["farmer_personal_details"][0]["birth_date"] == "1990-01-01"
     # The age follows from the birth date (TODAY is 2026-11-04).
     assert sections["farmer_personal_details"][0]["estimated_age"] == 36
-    assert sections["farmer_socio_economic_health"][0]["education_level"] == "INTERMEDIARY"
+    assert sections["farmer_personal_details"][0]["education_level"] == "INTERMEDIARY"
+    assert "education_level" not in sections["farmer_socio_economic_health"][0]
     assert sections["farmer_socio_economic_health"][0]["income_sources"] == [
         "SOI_CROP_PRODUCTION", "SOI_LIVESTOCK_PRODUCTION"]
     location = sections["farmer_location"][0]

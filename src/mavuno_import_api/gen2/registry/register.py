@@ -221,6 +221,13 @@ class Register:
                 {"crop": CROP_REGISTER})
         return master != self.settings.farmer_register_id
 
+    def asks_consent(self) -> bool:
+        """Whether this registry has the consent question. Older ones do not."""
+        with self.engine.connect() as connection:
+            return bool(connection.scalar(text(
+                "SELECT 1 FROM information_schema.columns WHERE table_name = 'g2p_intake_form_farmers' "
+                "AND column_name = 'consent_form' LIMIT 1")))
+
     # What was submitted
 
     def find_submission(self, farmer_record_id: str) -> tuple[str, str] | None:

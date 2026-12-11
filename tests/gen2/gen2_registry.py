@@ -264,7 +264,7 @@ class FakeRegistry:
         assert section is not None and section[0] not in READ_ONLY, payload["section_id"]
         assert (payload["register_id"], payload["section_register_id"]) == section[1:3]
         assert payload["tab_id"] == f"tab-{section[1]}"
-        allowed = {*section[3].split(), "edit_action", "internal_record_id", "link_internal_record_id"}
+        allowed = {*section[3].split(), "consent_form", "edit_action", "internal_record_id", "link_internal_record_id"}
         for row in payload["change_payload"]:
             if extra := set(row) - allowed:
                 raise Refusal(f"fields not allowed: {sorted(extra)}")

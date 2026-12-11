@@ -178,6 +178,10 @@ def apply(session: Session, submission: Submission, outcome: Outcome, context: C
         else:
             submission.attempts = 0
         check_later(submission, settings.track_interval_seconds)
+    elif outcome.kind == "draft":
+        transition(session, submission, State.HELD_AS_DRAFT, error_detail=outcome.detail,
+                   error_code=outcome.code.value if outcome.code else None)
+        check_later(submission, settings.track_interval_seconds)
     elif outcome.kind == "finished":
         return registered(session, submission, outcome)
     elif outcome.kind == "waiting":
@@ -255,6 +259,13 @@ def cascade(session: Session, head: Submission) -> None:
                    error_detail=f"head {head.pula_id}: {head.state} ({head.error_code})")
 
 
+def _head_is_with_staff(session: Session, submission: Submission) -> bool:
+    """The head is in the registry, on a form or in approval: people take the time they take."""
+    if submission.depends_on_submission_id is None:
+        return False
+    return session.get_one(Submission, submission.depends_on_submission_id).state in TRACK_STATES
+
+
 def sweep_waiting(session: Session, context: Context) -> None:
     """Heads sent some other way are looked up in the register; waits end at the timeout."""
     settings = context.settings
@@ -266,7 +277,7 @@ def sweep_waiting(session: Session, context: Context) -> None:
         if submission.depends_on_submission_id is None and \
                 context.register.head_is_registered(submission.head_pula_id or ""):
             transition(session, submission, State.VALIDATED)
-        elif submission.created_at < deadline:
+        elif submission.created_at < deadline and not _head_is_with_staff(session, submission):
             transition(session, submission, State.REJECTED, error_code=Code.HEAD_NOT_REGISTERED.value,
                        error_detail=f"head {submission.head_pula_id} not registered in time")
         else:

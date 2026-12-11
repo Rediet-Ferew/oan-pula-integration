@@ -10,7 +10,7 @@ from typing import Any
 
 from .errors import Code
 from .registry.changes import check_land_woredas, plan_update
-from .registry.intake_form import IntakeForm, farmer_record_id, form_rows
+from .registry.intake_form import IntakeForm, farmer_record_id, form_rows, only_missing
 from .registry.register import HeadNotReady, Register, Skipped, WriteRefused, national_id
 from .registry.staff_api import RegistryRefused, RegistryUnavailable, StaffApi
 
@@ -44,7 +44,8 @@ class Job:
 class Outcome:
     """What happened.
 
-    sent: in the registry, waiting for approval. finished: nothing left to do. waiting: the
+    sent: in the registry, waiting for approval. draft: in the registry, for staff to complete
+    and submit. finished: nothing left to do. waiting: the
     head is not registered yet. skipped, refused: it ends here. retry: try again later.
     """
 
@@ -119,18 +120,34 @@ class Delivery:
             return Outcome("sent", operation="created")
         head = job.payload.get("head_pula_id")
         household = self.register.household_of(str(head)) if head else None
+        if not self.register.asks_consent():
+            self._drop_consent(job)
         rows = form_rows(job.message_id, job.payload["sections"], self._documents(job, save), household,
                          children_on_land=self.register.children_on_land())
         try:
             submission_id = self.form.fill(submission_id if status else None, rows)
             self._note(job, save, submission_id=submission_id)
-            self.form.finalize(submission_id)
         except RegistryRefused:
             if self._submitted(job):
+                return Outcome("sent", operation="created")
+            self._discard(job, save)
+            raise
+        try:
+            self.form.finalize(submission_id)
+        except RegistryRefused as refused:
+            if self._submitted(job):
                 return Outcome("sent", operation="created")  # an earlier answer was lost on the way
+            if only_missing(refused.message):
+                # Answers Pula does not collect: staff fill them in and submit the form.
+                return Outcome("draft", refused.message, Code.NEEDS_COMPLETION, "created")
             self._discard(job, save)
             raise
         return Outcome("sent", operation="created")
+
+    @staticmethod
+    def _drop_consent(job: Job) -> None:
+        for row in job.payload["sections"].get("farmer_identity") or []:
+            row.pop("consent_form", None)
 
     @staticmethod
     def _note(job: Job, save: Save, **values: Any) -> None:
@@ -160,6 +177,9 @@ class Delivery:
     # A registered farmer
 
     def _update(self, job: Job, save: Save, existing: dict[str, Any]) -> Outcome:
+        # An answer already in the register stays: a farmer who said no is never turned into a yes.
+        if existing.get("consent_form") is not None or not self.register.asks_consent():
+            self._drop_consent(job)
         changes: dict[str, dict[str, Any]] = job.done.setdefault("changes", {})
         self._refresh(changes)
         plan = plan_update(self.register, self.form.settings, message_id=job.message_id, existing=existing,

@@ -63,6 +63,7 @@ cat > "$ENV_FILE" <<ENV
 MAVUNO_IMPORT_WRITE_TARGET=gen2_intake
 MAVUNO_GEN2_STAFF_API_URL=http://farmer-upstream-staff-api:8000
 MAVUNO_GEN2_TOKEN_URL=http://keycloak:8080/realms/farmer/protocol/openid-connect/token
+MAVUNO_GEN2_MASTER_DATA_URL=http://farmer-master-data-api:8000
 MAVUNO_GEN2_CLIENT_ID=$client
 MAVUNO_GEN2_CLIENT_SECRET=$secret
 MAVUNO_GEN2_REGISTRY_DATABASE_URL=postgresql://pula_reader:$password@farmer-upstream-postgres:5432/farmer_registry_db

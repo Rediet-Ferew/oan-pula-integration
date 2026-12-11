@@ -28,6 +28,7 @@ from ..normalise.text import (
     token,
     valid_email,
 )
+from .codes import use_registry_codes
 from .household import household_sections
 from .result import MappedFarmer, MappedRecord, MediaSpec, Report, compact
 
@@ -97,7 +98,7 @@ class FarmerMapper:
             elif not is_valid_name(text):
                 self.report.error(Code.CONTRACT_INVALID, f"{path}.names.{block}.{label}",
                                   "letters, spaces, hyphens and apostrophes only")
-        if language in ETHIOPIC_SCRIPT_LANGUAGES and any(
+        if (language or "").upper() in ETHIOPIC_SCRIPT_LANGUAGES and any(
                 (text := clean(part)) and not is_ethiopic(text) for part, _ in parts):
             if self.settings.non_geez_name_policy == "reject":
                 self.report.error(Code.CONTRACT_INVALID, f"{path}.names.{block}",
@@ -264,7 +265,8 @@ class FarmerMapper:
         land_id = clean(land.land_id)
         ownership = self.code("LAND_OWNERSHIP_TYPE", land.ownership_type or "owner",
                               f"{where}.ownership_type")
-        if land_id is None and ownership == "OWNER":
+        owned = (ownership or "").upper() == "OWNER"
+        if land_id is None and owned:
             self.report.error(Code.CONTRACT_INVALID, f"{where}.land_id", "is required for owned land")
         if land_id and len(land_id) > MAX_LAND_ID:
             self.report.error(Code.CONTRACT_INVALID, f"{where}.land_id",
@@ -281,11 +283,11 @@ class FarmerMapper:
             if row and geo and row.mds_woreda_id != geo.mds_woreda_id:
                 self.report.error(Code.LOCATION_UNMAPPED, where,
                                   "the kebele does not belong to the farmer's woreda")
-        if ownership == "OWNER" and not (land.kebele_code or land.kebele):
+        if owned and not (land.kebele_code or land.kebele):
             self.report.error(Code.CONTRACT_INVALID, where, "owned land must include a kebele")
         ref = f"land-{index + 1}"
         spec = media_spec(land.land_certificate_image, f"certificate-{ref}", "land_certificate")
-        if ownership == "OWNER":
+        if owned:
             # The image itself: `certificate: true` alone is not a certificate.
             if spec is None:
                 self.report.error(Code.CONTRACT_INVALID, f"{where}.land_certificate_image",
@@ -412,7 +414,8 @@ class FarmerMapper:
 
         out["farmer_household_lookup"] = [{"is_household_head": is_head}]
         out["farmer_identity"] = [compact({
-            **identity, "pula_id": pula_id, "import_source": "PULA",
+            # Pula does not send it: agreed that a farmer it sends has consented.
+            **identity, "consent_form": True, "pula_id": pula_id, "import_source": "PULA",
             "enumerator_name": clean(submission.enumerator.name),
             "enumerator_user_id": clean(submission.enumerator.external_id),
             "data_collection_date": submitted.isoformat() if submitted else None})]
@@ -424,6 +427,8 @@ class FarmerMapper:
         # The names live in the personal details section on develop.
         out["farmer_personal_details"] = [compact({
             **name, **personal, "farming_type": farming,
+            "education_level": self.education(farmer.demographics.education,
+                                              f"{path}.demographics.education"),
             "has_personal_phone": to_bool(farmer.contact.has_personal_phone),
             "email": email, "emails": [{"address": email, "is_primary": True}] if email else None})]
         out["farmer_photo"] = [{}]
@@ -432,8 +437,6 @@ class FarmerMapper:
             # Everyone Pula sends as a farmer (the head and each additional farmer) is one; the
             # registry keeps the flag on this section. Other household members are not sent as farmers.
             "is_farmer": True,
-            "education_level": self.education(farmer.demographics.education,
-                                              f"{path}.demographics.education"),
             "income_sources": income or None, "source_of_income": single(income),
             "source_of_income_other": clean(farmer.livelihood.other_income_source),
             "is_psnp_user": self.required_bool(farmer.demographics.is_psnp_user,
@@ -544,6 +547,8 @@ def map_record(record: FarmerRecord, crosswalk: Crosswalk, settings: Settings, t
                 extra_sections["farmer_identity"][0].get("foundational_id"),
                 envelope(extra_sections, pula_id, farm_id, record), media, clean(extra.reference_id)))
 
+    for farmer in farmers:
+        use_registry_codes(farmer.payload["sections"], crosswalk.lists, report, farmer.pula_id)
     seen: dict[str, str] = {}
     for farmer in farmers:
         fin = farmer.foundational_id
@@ -572,6 +577,7 @@ def map_land_update(record: LandUpdateRecord, crosswalk: Crosswalk, settings: Se
     lands = [mapper.land(land, index, None, "record", media)
              for index, land in enumerate(record.land_information)]
     farm_id = clean(record.farm_id) or ""
+    use_registry_codes({"farmer_lands": lands}, crosswalk.lists, report, farm_id)
     if report.issues:
         return MappedRecord(report)
     payload = {"schema_version": 1, "pula_id": farm_id, "national_id": identity,

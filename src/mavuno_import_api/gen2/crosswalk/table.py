@@ -3,9 +3,14 @@
 Lookups fail closed: an unknown code returns None and the record is reported,
 never guessed. The tables are data, so a mapping change needs no release.
 """
+import re
 from dataclasses import dataclass, field
 
 from ..normalise.text import clean, token
+from .codes import CodeLists
+
+# Crosswalk attribute -> Master Data list, where the names differ
+PACK_LISTS = {"RELATIONSHIP": "RELATIONSHIP_TO_HEAD", "FINANCE_ACCESS": "FINANCE_ACCESS_TYPE"}
 
 
 @dataclass(frozen=True)
@@ -25,9 +30,14 @@ class GeoRow:
     accepted_woreda_codes: str  # "|"-joined: Pula's, the catalogue's and the pack's codes differ
 
 
+_LEVEL = re.compile(r"^(KEBELE|WOREDA|ZONE|REGION)-")
+
+
 def geo_code(value: object) -> str:
-    """Kebele codes appear with and without a leading zero."""
-    return (clean(value) or "").upper().removeprefix("ET").lstrip("0")
+    """A location code however it is written: 40411101001, 040411101001, ET040411101001 and
+    kebele-ET040411101001 are one kebele."""
+    code = _LEVEL.sub("", (clean(value) or "").upper())
+    return code.removeprefix("ET").lstrip("0")
 
 
 def _name_key(*parts: object) -> tuple[str, ...]:
@@ -38,17 +48,22 @@ def _name_key(*parts: object) -> tuple[str, ...]:
 class Crosswalk:
     codes: dict[tuple[str, str], str] = field(default_factory=dict)
     geo_by_code: dict[str, GeoRow] = field(default_factory=dict)
+    geo_by_id: dict[str, GeoRow] = field(default_factory=dict)  # Master Data's own id, or the pack's
     geo_by_name: dict[tuple[str, ...], list[GeoRow]] = field(default_factory=dict)
+    lists: CodeLists = field(default_factory=lambda: CodeLists({}))  # the registry's; empty: not read
 
     def add_code(self, attribute_id: str, pula_code: str, mds_value_code: str) -> None:
         self.codes[(attribute_id, token(pula_code) or "")] = mds_value_code
 
     def add_geo(self, row: GeoRow) -> None:
         self.geo_by_code[geo_code(row.kebele_code)] = row
+        self.geo_by_id[geo_code(row.mds_kebele_id)] = row
         self.geo_by_name.setdefault(_name_key(row.woreda_name, row.kebele_name), []).append(row)
 
     def code(self, attribute_id: str, pula_code: object) -> str | None:
-        return self.codes.get((attribute_id, token(pula_code) or ""))
+        """The registry's own code when Pula sent that, or else the table's."""
+        own = self.lists.find(PACK_LISTS.get(attribute_id, attribute_id), pula_code)
+        return own or self.codes.get((attribute_id, token(pula_code) or ""))
 
     def kebele(self, *, kebele_code: object = None, woreda_code: object = None, woreda: object = None,
                kebele: object = None) -> GeoRow | None:
@@ -58,9 +73,11 @@ class Crosswalk:
         Pula and the catalogue (Oromia/Oromiya). A pair that is not unique is refused.
         """
         for candidate in (kebele_code, kebele):
-            row = self.geo_by_code.get(geo_code(candidate)) if candidate else None
+            code = geo_code(candidate) if candidate else ""
+            row = self.geo_by_code.get(code) or self.geo_by_id.get(code) if code else None
             if row is not None:
-                accepted = {geo_code(code) for code in row.accepted_woreda_codes.split("|")}
+                accepted = {geo_code(code) for code in (*row.accepted_woreda_codes.split("|"),
+                                                        row.mds_woreda_id)}
                 if woreda_code and geo_code(woreda_code) not in accepted:
                     return None
                 return row

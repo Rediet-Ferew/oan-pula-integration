@@ -1,17 +1,15 @@
-"""Every coded value this service writes, checked against the ETH-OAN pack.
+"""The shipped code table, checked against the ETH-OAN pack it is written in.
 
-The registry checks some coded values when a section is saved. This covers every list,
-and finds a bad mapping before a record is sent rather than record by record.
+What a record is sent with is checked against the registry's own Master Data (mapping/codes.py).
+This finds a mistake in the table itself.
 """
 import json
 from functools import lru_cache
 from pathlib import Path
 
-from .table import Crosswalk
+from .table import PACK_LISTS, Crosswalk
 
 CODES_FILE = Path(__file__).parents[1] / "data/eth_oan_codes.json"
-# Crosswalk attribute -> pack list, where the names differ
-PACK_LISTS = {"RELATIONSHIP": "RELATIONSHIP_TO_HEAD", "FINANCE_ACCESS": "FINANCE_ACCESS_TYPE"}
 
 
 @lru_cache
