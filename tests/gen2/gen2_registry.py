@@ -231,7 +231,14 @@ class FakeRegistry:
     def _intake(self, message_id: str, record: dict) -> None:
         """What the registry's workers do with a message: the Pula enricher, then the form."""
         submission = str(uuid.uuid4())
-        fails = self.fails
+        assert "head_pula_id" not in record, "the registry names a member's household by its id"
+        household = record.get("head_household_id")
+        heads = [row for row in self.rows("g2p_register_farmers", link_internal_record_id=household)
+                 if row["is_household_head"] and row["record_status"] == "ACTIVE"
+                 and str(row.get("import_source") or "").upper() == "PULA"] if household else []
+        # As the registry's enricher refuses it.
+        fails = self.fails or ("Household head: no single approved registered head from this source has "
+                               "this household" if household and len(heads) != 1 else None)
         self.insert("incoming_raw_data", ingest_id=message_id, partner_id="pula-partner",
                     ingest_message_id=message_id, classification_status="PROCESSED")
         status = "FAILED" if fails else "PROCESSED"
@@ -257,9 +264,8 @@ class FakeRegistry:
                     row["link_internal_record_id"] = household_id if table == "household_members" else \
                         lands.get(link, farmer_id)
                 tables.setdefault(table, {})[row_id] = {**row, "internal_record_id": row_id}
-        if head := record.get("head_pula_id"):
-            farmer["link_internal_record_id"] = self.rows(
-                "g2p_register_farmers", pula_id=head)[0]["link_internal_record_id"]
+        if household:
+            farmer["link_internal_record_id"] = household
         farmer["internal_record_id"] = farmer_id
         self.insert("g2p_intake_form_submissions", submission_id=submission, approval_status="PENDING",
                     application_reference=submission[:20], remarks=self.lacks,

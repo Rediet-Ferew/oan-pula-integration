@@ -63,8 +63,8 @@ class Outcome:
 Save = Callable[[dict[str, Any]], None]
 
 
-def record_of(job: Job) -> dict[str, Any]:
-    """The farmer as the registry's Pula enricher takes it: the form's sections, files inside."""
+def record_of(job: Job, household: str | None = None) -> dict[str, Any]:
+    """The record the registry's enricher takes; a member names its head's household id."""
     files: dict[str, Any] = {file.ref: {
         "__type": "File", "name": file.filename, "type": file.mime,
         "data": base64.b64encode(file.content).decode()} for file in job.files}
@@ -72,8 +72,8 @@ def record_of(job: Job) -> dict[str, Any]:
     sections = {name: kept for name, rows in job.payload["sections"].items()
                 if (kept := [row for source in rows if (row := resolved(source, files))])}
     record: dict[str, Any] = {"pula_id": job.pula_id, "sections": sections}
-    if head := job.payload.get("head_pula_id"):
-        record["head_pula_id"] = head
+    if household:
+        record["head_household_id"] = household
     return record
 
 
@@ -123,11 +123,12 @@ class Delivery:
     # A new farmer
 
     def _register(self, job: Job, save: Save) -> Outcome:
-        if head := job.payload.get("head_pula_id"):
-            self.register.household_of(str(head))  # the enricher looks it up again
+        head = job.payload.get("head_pula_id")
+        # Raises HeadNotReady until the head is registered.
+        household = self.register.household_of(str(head)) if head else None
         if not self.register.asks_consent():
             self._drop_consent(job)
-        job.done["correlation_id"] = self.partner.send(record_of(job), job.message_id)
+        job.done["correlation_id"] = self.partner.send(record_of(job, household), job.message_id)
         save(job.done)
         return Outcome("sent", operation="created")
 
