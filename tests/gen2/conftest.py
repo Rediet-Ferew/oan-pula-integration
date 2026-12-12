@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from gen2_postgres import TempPostgres, available
-from gen2_registry import FakeRegistry
+from gen2_registry import SIGNING_PEM, FakeRegistry
 from sqlalchemy import create_engine, text
 
 HERE = Path(__file__).parent
@@ -28,6 +28,9 @@ def database(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
         "MAVUNO_GEN2_DATABASE_URL": server.url, "MAVUNO_GEN2_REGISTRY_DATABASE_URL": registry_url,
         "MAVUNO_GEN2_API_KEY": API_KEY, "MAVUNO_GEN2_ADMIN_API_KEY": ADMIN_KEY,
         "MAVUNO_GEN2_STAFF_API_URL": "http://staff", "MAVUNO_GEN2_TOKEN_URL": "http://staff/token",
+        "MAVUNO_GEN2_SIGNING_KID": "k1",
+        # on one line, as .env holds it
+        "MAVUNO_GEN2_SIGNING_PRIVATE_KEY_PEM": SIGNING_PEM.replace("\n", "\\n"),
         "MAVUNO_GEN2_CLIENT_SECRET": "s", "MAVUNO_GEN2_MAX_ATTEMPTS": "3"})
     from mavuno_import_api.gen2 import db
     from mavuno_import_api.gen2.config import get_settings

@@ -1,17 +1,21 @@
-"""The registry's side of the tests: its real tables, and a stand-in for its Staff API.
+"""The registry's side of the tests: its real tables, and a stand-in for its Partner and Staff APIs.
 
 fixtures/registry_schema.sql is dumped from a running registry's database (tables only, no
 rows), so a column the service gets wrong fails here. The stand-in keeps the registry's
-rules that matter to us: the CSRF pair, rows replaced by each save, a form that is final
-once submitted, one undecided change request per record and section, and the fields a
+rules that matter to us: the signature on a message, a message id taken once, the CSRF pair, one undecided change request per record and section, and the fields a
 section's screen allows.
 """
+import base64
+import hashlib
 import json
 import re
 import uuid
 from itertools import count
 
 import httpx
+import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import Engine, text
 
 FARMER = "a1a4d25a-1cd4-4356-abac-985a0b3c6bcd"
@@ -64,6 +68,16 @@ SECTIONS = (
 READ_ONLY = {"farmer_enumerator"}
 
 
+SIGNING_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+SIGNING_PEM = SIGNING_KEY.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                        serialization.NoEncryption()).decode()
+# Message section -> the table of its rows. Any other is the farmer's own.
+MESSAGE_TABLES = {"farmer_phones": "farmer_phones", "household_information": "households",
+                  "hh_members": "household_members", "farmer_lands": "lands",
+                  "farmer_crops_intake": "crops", "farmer_farm_inputs_intake": "farm_inputs",
+                  "farmer_livestock_intake": "livestocks", "farmer_membership": "membership_details"}
+
+
 class Refusal(Exception):
     pass
 
@@ -75,6 +89,9 @@ class FakeRegistry:
         self.calls: list[tuple[str, dict]] = []
         self.documents: dict[str, bytes] = {}
         self.forms: dict[str, dict[str, dict[str, dict]]] = {}  # form -> table -> row id -> row
+        self.messages: dict[str, dict] = {}  # message id -> message
+        self.lacks: str | None = None  # what the form still needs: it is left as a draft
+        self.fails: str | None = None  # the code the pipeline fails with
         self.down = False
         self.refuse: dict[str, str] = {}  # path ending -> the registry's reason
         self.lose_answer_of: str | None = None  # done, but the answer never arrives
@@ -143,6 +160,8 @@ class FakeRegistry:
         path = request.url.path
         if path == "/token":
             return httpx.Response(200, json={"access_token": f"t{next(self.tokens)}", "expires_in": 300})
+        if path == "/partner/ingest_data":
+            return self._ingest(request)
         assert request.headers["cookie"] == f"X-CSRF-Token={request.headers['x-csrf-token']}"
         if self.reject_token:
             self.reject_token = False
@@ -178,52 +197,82 @@ class FakeRegistry:
 
     # Intake forms
 
-    def _status(self, submission: str) -> str:
-        found = self.rows("g2p_intake_form_submissions", submission_id=submission)
-        if not found:
-            raise Refusal("Submission not found")
-        return found[0]["draft_status"]
+    def _ingest(self, request: httpx.Request) -> httpx.Response:
+        if self.down:
+            return httpx.Response(503, text="unavailable")
+        assert request.url.params["data_model"] == "PULA_TO_FARMER_INTAKE"
+        body = json.loads(request.content)
+        header, message = body["header"], body["message"]
+        # As farmer-registry ingestion_pipeline/signature.py checks it.
+        assert (header["sender_id"], header["signature_algorithm"]) == ("pula-partner", "RS256")
+        assert jwt.get_unverified_header(body["signature"])["kid"] == "k1"
+        claims = jwt.decode(body["signature"], SIGNING_KEY.public_key(), algorithms=["RS256"],
+                            issuer="pula-partner", options={"require": ["iat", "exp"]})
+        canonical = json.dumps(message, sort_keys=True, separators=(",", ":")).encode()
+        assert claims["message_id"] == header["message_id"] and claims["exp"] - claims["iat"] <= 300
+        assert claims["body_sha256"] == hashlib.sha256(canonical).hexdigest()
+        (response,) = message["search_response"]
+        assert response["data"]["reg_type"] == response["data"]["reg_record_type"] == "Farmer"
+        (record,) = response["data"]["reg_records"]
+        if reason := self.refuse.get("ingest_data"):
+            return httpx.Response(200, json={"message": {
+                "error": {"code": "REQ-VAL-000", "message": reason}, "correlation_id": ""}})
+        self.calls.append(("ingest_data", record))
+        if header["message_id"] not in self.messages:
+            self.messages[header["message_id"]] = message
+            self._intake(header["message_id"], record)
+        assert self.messages[header["message_id"]] == message, "the same id with another message"
+        if self.lose_answer_of == "ingest_data":
+            self.lose_answer_of = None
+            raise httpx.ReadTimeout("lost", request=request)
+        return httpx.Response(200, json={"message": {
+            "ack_status": "ACK", "error": {"code": "", "message": ""}, "correlation_id": "c-1"}})
 
-    def _save_intake_form_submission(self, payload: dict) -> dict:
-        submission = payload["submission_id"]
-        if submission is None:
-            submission = str(uuid.uuid4())
-            self.insert("g2p_intake_form_submissions", submission_id=submission, draft_status="DRAFT",
-                        application_reference=submission[:20],
-                        approval_status="PENDING")
-            self.forms[submission] = {}
-        if self._status(submission) != "DRAFT":
-            raise Refusal("can only be saved while in DRAFT state")
-        table = REGISTERS[payload["section_register_id"]][1]
-        held = self.forms[submission].setdefault(table, {})
-        rows = {row.get("internal_record_id") or str(uuid.uuid4()): row for row in payload["section_payload"]}
-        # A save replaces the register's rows: any not in it goes.
-        kept = {key: {**held.get(key, {}), **row} for key, row in rows.items()}
-        self.forms[submission][table] = kept
-        if table == "farmers":
-            with self.engine.begin() as connection:
-                connection.execute(text("DELETE FROM g2p_intake_form_farmers WHERE submission_id = :id"),
-                                   {"id": submission})
-            for row in kept.values():
-                self.insert("g2p_intake_form_farmers", **{**row, "submission_id": submission})
-        return {"submission_id": submission}
+    def _intake(self, message_id: str, record: dict) -> None:
+        """What the registry's workers do with a message: the Pula enricher, then the form."""
+        submission = str(uuid.uuid4())
+        fails = self.fails
+        self.insert("incoming_raw_data", ingest_id=message_id, partner_id="pula-partner",
+                    ingest_message_id=message_id, classification_status="PROCESSED")
+        status = "FAILED" if fails else "PROCESSED"
+        self.insert("incoming_classified_data", ingest_id=message_id, transformation_status=status,
+                    transformation_latest_error_code=fails, ingestion_status="PENDING",
+                    intake_form_submission_id=None if fails else submission)
+        if fails:
+            return
+        farmer_id, household_id = str(uuid.uuid4()), str(uuid.uuid4())
+        farmer: dict = {}
+        tables: dict[str, dict[str, dict]] = {"farmers": {farmer_id: farmer}}
+        lands = {land["land_ref"]: str(uuid.uuid4()) for land in record["sections"].get("farmer_lands", [])}
+        for section, rows in record["sections"].items():
+            for source in rows:
+                row = {key: self._stored(value) for key, value in source.items()}
+                if section not in MESSAGE_TABLES:
+                    farmer.update(row)
+                    continue
+                table = MESSAGE_TABLES[section]
+                reference, link = row.pop("land_ref", None), row.pop("link_land_ref", None)
+                row_id = household_id if table == "households" else lands.get(reference) or str(uuid.uuid4())
+                if table != "households":
+                    row["link_internal_record_id"] = household_id if table == "household_members" else \
+                        lands.get(link, farmer_id)
+                tables.setdefault(table, {})[row_id] = {**row, "internal_record_id": row_id}
+        if head := record.get("head_pula_id"):
+            farmer["link_internal_record_id"] = self.rows(
+                "g2p_register_farmers", pula_id=head)[0]["link_internal_record_id"]
+        farmer["internal_record_id"] = farmer_id
+        self.insert("g2p_intake_form_submissions", submission_id=submission, approval_status="PENDING",
+                    application_reference=submission[:20], remarks=self.lacks,
+                    draft_status="DRAFT" if self.lacks else "FINAL")
+        self.insert("g2p_intake_form_farmers", **{**farmer, "submission_id": submission})
+        self.forms[submission] = tables
 
-    def _finalize_intake_form_submission(self, payload: dict) -> dict:
-        submission = payload["submission_id"]
-        if self._status(submission) != "DRAFT":
-            raise Refusal("This form was already submitted and is waiting for approval.")
-        self._form(submission, draft_status="FINAL")
-        return {"submission_id": submission}
-
-    def _delete_intake_form_submission(self, payload: dict) -> dict:
-        submission = payload["submission_id"]
-        # The real one asks no questions, so the service must not delete a submitted form.
-        assert self._status(submission) == "DRAFT", "a submitted form was deleted"
-        with self.engine.begin() as connection:
-            for table in ("g2p_intake_form_submissions", "g2p_intake_form_farmers"):
-                connection.execute(text(f"DELETE FROM {table} WHERE submission_id = :id"), {"id": submission})
-        self.forms.pop(submission)
-        return {"submission_id": submission}
+    def _stored(self, value):
+        if not (isinstance(value, dict) and value.get("__type") == "File"):
+            return value
+        document = f"doc-{len(self.documents) + 1}"
+        self.documents[document] = base64.b64decode(value["data"])
+        return document
 
     def _form(self, submission: str, **values) -> None:
         sets = ", ".join(f"{key} = :{key}" for key in values)

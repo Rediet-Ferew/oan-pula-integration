@@ -384,12 +384,18 @@ Set `MAVUNO_IMPORT_WRITE_TARGET=gen2_intake` and the `MAVUNO_GEN2_*` values list
 
 | Record | What the service sends | When it is in the register |
 |---|---|---|
-| New farmer | An intake form submission | Once the form is approved |
+| New farmer | A signed DCI message, which the registry makes an intake form of | Once the form is approved |
 | Registered farmer | A change request per section that differs | Once each is approved |
-| Additional household farmer | An intake form, after the head is registered | Once the form is approved |
+| Additional household farmer | A signed DCI message, after the head is registered | Once the form is approved |
 
-- The service account needs the Keycloak roles **Intake Officer** and **Data Editor**, and a
-  first or last name. `scripts/local_gen2_setup.sh` sets one up on a local registry.
+- New farmers go to the Partner API (`data_model=PULA_TO_FARMER_INTAKE`), with the farmer as the
+  only item of `message.search_response[0].data.reg_records`, files included. The registry's Pula
+  enricher reads it. Its Partner Management must hold the sender (`pula-partner`) and the public
+  half of `MAVUNO_GEN2_SIGNING_PRIVATE_KEY_PEM`, under `MAVUNO_GEN2_SIGNING_KID`.
+- Updates are change requests, through a service account with the Keycloak role **Data Editor**
+  and a first or last name. `scripts/local_gen2_setup.sh` sets both up on a local registry.
+- The registry's database login needs `SELECT` on `incoming_raw_data` and
+  `incoming_classified_data` too, to follow what was sent.
 - A new farmer missing an answer the registry's form requires, such as memberships, is left there
   as a draft (`held_as_draft`, with what is missing). Staff complete and submit it.
 - The registry's database is only read.

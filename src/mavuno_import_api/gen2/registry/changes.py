@@ -14,7 +14,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from .intake_form import HOUSEHOLD_REGISTER, record_id, resolved
+from .records import HOUSEHOLD_REGISTER, record_id, resolved
 from .register import Register, Section, WriteRefused, reference_woreda
 from ..config import Settings
 from ..errors import Code

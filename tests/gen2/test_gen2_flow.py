@@ -1,10 +1,10 @@
-"""A record from Pula to the register: intake forms for new farmers, change requests for the rest."""
+"""A record from Pula to the register: DCI messages for new farmers, change requests for the rest."""
 import base64
 
 import httpx
 import pytest
 from gen2_records import INLINE_CERTIFICATE, PDF, URL, record, single
-from gen2_registry import CROP, FARMER
+from gen2_registry import FARMER
 from sqlalchemy import select
 
 from mavuno_import_api.gen2 import worker
@@ -91,7 +91,6 @@ def test_a_new_farmer_waits_for_approval_then_registers(api, context, registry):
 
 
 def test_the_whole_form_survives_to_the_register(api, context, registry):
-    """Each save replaces its register's rows, so the farmer's sections must share one record id."""
     register(api, context, registry)
     farmer = farmer_of(registry, "ET-0002-1")
     assert farmer["first_name"] == "Abebe" and farmer["is_household_head"] is True
@@ -105,36 +104,25 @@ def test_the_whole_form_survives_to_the_register(api, context, registry):
     land = registry.rows("g2p_register_lands")[0]
     assert land["link_internal_record_id"] == farmer["internal_record_id"]
     for table in ("crops", "livestocks", "farm_inputs"):
-        assert registry.rows(f"g2p_register_{table}")[0]["link_internal_record_id"] == land[
-            "internal_record_id"], table
+        assert len(registry.rows(f"g2p_register_{table}")) == 1, table
 
 
-def test_each_farmer_section_carries_the_whole_farmer(api, context, registry):
-    """The registry asks for a field, such as the education level, on the screen of its choice."""
+def test_a_new_farmer_is_one_dci_record(api, context, registry):
+    """The stand-in checks the signature and the envelope (gen2_registry._ingest)."""
     register(api, context, registry)
-    saves = [payload for call, payload in registry.calls
-             if call == "save_intake_form_submission" and payload["section_register_id"] == FARMER]
-    assert len(saves) > 3
-    for payload in saves:
-        assert payload["section_payload"][0]["education_level"], payload["section_id"]
+    assert [name for name, _ in registry.calls] == ["ingest_data"]  # nothing through the Staff API
+    record = registry.calls[0][1]
+    assert set(record) == {"pula_id", "sections"} and record["pula_id"] == "ET-0002-1"
+    land = record["sections"]["farmer_lands"][0]
+    assert land["certificate_storage_id"]["__type"] == "File" and land["land_ref"]
+    assert record["sections"]["farmer_crops_intake"][0]["link_land_ref"] == land["land_ref"]
 
 
 def test_nothing_internal_is_sent(api, context, registry):
     register(api, context, registry)
     sent = str([payload for _, payload in registry.calls])
-    for word in ("__media_ref", "__woreda_id", "land_ref"):
+    for word in ("__media_ref", "__woreda_id"):
         assert word not in sent
-
-
-def test_crops_hang_on_the_farmer_where_the_registry_says_so(api, context, registry):
-    """Newer registries hang crops, inputs and livestock on the farmer rather than a land."""
-    with registry.engine.begin() as connection:
-        connection.exec_driver_sql(
-            f"UPDATE g2p_register_definitions SET master_register_id = '{FARMER}' "
-            f"WHERE register_id = '{CROP}'")
-    register(api, context, registry)
-    farmer = farmer_of(registry, "ET-0002-1")["internal_record_id"]
-    assert registry.rows("g2p_register_crops")[0]["link_internal_record_id"] == farmer
 
 
 def test_a_household_registers_head_first(api, context, registry):
@@ -155,7 +143,7 @@ def test_a_household_registers_head_first(api, context, registry):
         assert session.get(FarmerMap, "ET-0001-1").is_head is True
 
 
-def test_files_are_uploaded_and_linked(api, context, registry):
+def test_files_travel_in_the_message(api, context, registry):
     registry.media["/photo.jpg"] = httpx.Response(200, content=b"\xff\xd8\xff\xe0 synthetic")
     payload = single()
     payload["survey_images"] = [{"label": "farmer_photo",
@@ -167,7 +155,7 @@ def test_files_are_uploaded_and_linked(api, context, registry):
 
 
 def test_a_refused_form_is_reported_and_leaves_no_draft(api, context, registry):
-    registry.refuse["finalize"] = "Fayda ID is already registered"
+    registry.refuse["ingest_data"] = "Fayda ID is already registered"
     post(api, single())
     drain(context)
     row = get("ET-0002-1")
@@ -183,7 +171,7 @@ LACKS = ("Cooperative and cluster membership: Member of a primary cooperative is
 
 
 def test_a_form_lacking_answers_is_left_as_a_draft_for_staff(api, context, registry):
-    registry.refuse["finalize"] = LACKS
+    registry.lacks = LACKS
     result = post(api, single())[0]
     drain(context)
     row = get("ET-0002-1")
@@ -194,8 +182,7 @@ def test_a_form_lacking_answers_is_left_as_a_draft_for_staff(api, context, regis
     assert len(registry.calls) == calls  # followed, and never sent again
     status = api.get(f"/mavuno/imports/{result['intake_id']}").json()
     assert status["submissions"][0]["state"] == "held_as_draft"
-    del registry.refuse["finalize"]
-    registry._finalize_intake_form_submission({"submission_id": next(iter(registry.forms))})  # staff
+    registry._form(next(iter(registry.forms)), draft_status="FINAL")  # staff
     drain(context)
     row = get("ET-0002-1")
     assert (row.state, row.error_code) == ("pending_approval", None)
@@ -204,34 +191,10 @@ def test_a_form_lacking_answers_is_left_as_a_draft_for_staff(api, context, regis
     assert get("ET-0002-1").state == "registered"
 
 
-def test_a_disabled_farmer_is_left_as_a_draft_not_refused(api, context, registry):
-    """The registry then asks for the type and severity, which Pula does not collect."""
-    from gen2_registry import Refusal
-    real = registry._save_intake_form_submission
-
-    def save(payload):
-        if payload["section_id"] == "farmer_socio_economic_health":
-            raise Refusal("Socio-economic and health: Disability type is required. Fill it in before pressing "
-                          "Next.; Socio-economic and health: Disability severity is required. Fill it in before "
-                          "pressing Next.")
-        return real(payload)
-
-    registry._save_intake_form_submission = save
-    registry.refuse["finalize"] = LACKS
-    payload = single()
-    payload["farmer"]["demographics"]["is_disabled"] = True
-    post(api, payload)
-    drain(context)
-    assert get("ET-0002-1").state == "held_as_draft"
-    form = next(iter(registry.forms.values()))
-    farmer = next(iter(form["farmers"].values()))
-    assert farmer["disabled"] is True and farmer["income_sources"]  # nothing is lost
-
-
 def test_a_household_waits_for_its_heads_draft(api, context, registry):
     from datetime import timedelta
     registry.media["/cert-1.pdf"] = httpx.Response(200, content=PDF)
-    registry.refuse["finalize"] = LACKS
+    registry.lacks = LACKS
     post(api, record())
     drain(context)
     with session_scope() as session:
@@ -242,7 +205,7 @@ def test_a_household_waits_for_its_heads_draft(api, context, registry):
 
 
 def test_a_draft_staff_delete_ends_the_record(api, context, registry):
-    registry.refuse["finalize"] = LACKS
+    registry.lacks = LACKS
     post(api, single())
     drain(context)
     with registry.engine.begin() as connection:
@@ -251,29 +214,14 @@ def test_a_draft_staff_delete_ends_the_record(api, context, registry):
     assert get("ET-0002-1").state == "rejected"
 
 
-def test_a_form_also_refused_for_another_reason_is_rejected(api, context, registry):
-    registry.refuse["finalize"] = LACKS + "; Fayda ID: 444455556666 is already registered to X (FR-1)."
-    post(api, single())
+def test_a_message_the_registry_cannot_process_is_rejected(api, context, registry):
+    registry.fails = "ING-ERR-004"
+    registry.media["/cert-1.pdf"] = httpx.Response(200, content=PDF)
+    post(api, record())
     drain(context)
-    assert get("ET-0002-1").state == "rejected" and registry.forms == {}
-
-
-def test_a_section_refused_part_way_leaves_no_draft(api, context, registry):
-    real = registry._save_intake_form_submission
-
-    def save(payload):
-        if payload["section_id"] == "farmer_lands":
-            raise_refusal("Land: no")
-        return real(payload)
-
-    def raise_refusal(reason):
-        from gen2_registry import Refusal
-        raise Refusal(reason)
-
-    registry._save_intake_form_submission = save
-    post(api, single())
-    drain(context)
-    assert get("ET-0002-1").state == "rejected" and registry.forms == {}
+    row = get("ET-0001-1")
+    assert (row.state, row.error_code) == ("rejected", "registry_rejected") and "ING-ERR-004" in row.error_detail
+    assert get("ET-0001-1-w").error_code == "head_not_registered"
 
 
 def test_a_reviewers_rejection_fails_the_household(api, context, registry):
@@ -305,10 +253,8 @@ def test_a_resend_waits_while_the_registry_decides(api, context, registry):
 # Trouble on the way
 
 
-@pytest.mark.parametrize("call", ["save_intake_form_submission", "finalize_intake_form_submission",
-                                  "upload_documents"])
-def test_a_lost_answer_never_submits_a_farmer_twice(api, context, registry, call):
-    registry.lose_answer_of = call
+def test_a_lost_answer_never_submits_a_farmer_twice(api, context, registry):
+    registry.lose_answer_of = "ingest_data"
     post(api, single())
     drain(context)
     assert get("ET-0002-1").state == "pending_approval"
@@ -341,10 +287,11 @@ def test_an_outage_retries_then_gives_up_and_can_be_requeued(api, context, regis
 
 
 def test_an_expired_token_is_renewed(api, context, registry):
-    post(api, single())
+    register(api, context, registry)
+    post(api, changed(total_land_area=2.5))
     registry.reject_token = True
     drain(context, 1)
-    assert get("ET-0002-1").state == "sent"
+    assert get("ET-0002-1").state == "pending_approval"
 
 
 def test_a_cancelled_row_is_never_sent(api, context, registry):
@@ -357,7 +304,22 @@ def test_a_cancelled_row_is_never_sent(api, context, registry):
 
 def test_the_start_up_check_names_what_is_missing():
     from mavuno_import_api.gen2.config import Settings, missing_settings
-    assert "MAVUNO_GEN2_TOKEN_URL" in missing_settings(Settings(token_url=""))
+    missing = missing_settings(Settings(token_url="", signing_kid=""))
+    assert {"MAVUNO_GEN2_TOKEN_URL", "MAVUNO_GEN2_SIGNING_KID"} <= set(missing)
+
+
+@pytest.mark.parametrize(("body", "error"), [
+    ({"message": {"error": {"code": "REQ-VAL-000", "message": "no"}}}, "RegistryRefused"),
+    ({"errors": [{"code": "REQ-VAL-001", "message": "no"}]}, "RegistryRefused"),
+    ({"message": {"error": {"code": "SYS-ERR-001", "message": "x"}}}, "RegistryUnavailable"),
+    ({"response_header": {"response_status": "ERROR", "response_error_code": "REGP-ERR-001"}},
+     "RegistryUnavailable"),
+    ({"message": {"error": {"code": ""}}}, "RegistryUnavailable"), ([], "RegistryUnavailable"),
+])
+def test_the_partner_apis_errors(body, error):
+    from mavuno_import_api.gen2.registry import partner_api
+    with pytest.raises(getattr(partner_api, error)):
+        partner_api.correlation_id(body)
 
 
 # Files

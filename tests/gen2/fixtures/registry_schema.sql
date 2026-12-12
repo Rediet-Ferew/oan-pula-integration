@@ -690,3 +690,38 @@ CREATE INDEX ix_g2p_register_ui_tab_sections_register_id ON public.g2p_register_
 CREATE INDEX ix_g2p_register_ui_tab_sections_section_id ON public.g2p_register_ui_tab_sections USING btree (section_id);
 CREATE INDEX ix_g2p_register_ui_tab_sections_tab_id ON public.g2p_register_ui_tab_sections USING btree (tab_id);
 CREATE INDEX ix_g2p_register_ui_tabs_register_id ON public.g2p_register_ui_tabs USING btree (register_id);
+
+CREATE TABLE public.incoming_raw_data (
+    ingest_id character varying NOT NULL,
+    partner_id character varying NOT NULL,
+    data_model_id character varying NOT NULL,
+    ingest_message_id character varying NOT NULL,
+    ingest_correlation_id character varying NOT NULL,
+    receipt_date_time timestamp without time zone NOT NULL,
+    classification_status character varying NOT NULL,
+    classification_date_time timestamp without time zone,
+    classification_number_of_attempts integer NOT NULL,
+    classification_latest_error_code character varying
+);
+CREATE TABLE public.incoming_classified_data (
+    ingest_id character varying NOT NULL,
+    data_model_id character varying NOT NULL,
+    partner_id character varying NOT NULL,
+    register_id character varying NOT NULL,
+    pipeline_action character varying NOT NULL,
+    section_id character varying,
+    internal_record_id character varying,
+    change_request_id character varying,
+    intake_form_id character varying,
+    semantic_pattern_id character varying NOT NULL,
+    classified_date_time timestamp without time zone NOT NULL,
+    transformation_status character varying NOT NULL,
+    transformation_date_time timestamp without time zone,
+    transformation_number_of_attempts integer NOT NULL,
+    transformation_latest_error_code character varying,
+    ingestion_status character varying NOT NULL,
+    ingestion_date_time timestamp without time zone,
+    ingestion_number_of_attempts integer NOT NULL,
+    ingestion_latest_error_code character varying,
+    intake_form_submission_id character varying
+);

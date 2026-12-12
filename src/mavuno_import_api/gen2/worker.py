@@ -15,7 +15,7 @@ from .delivery import Delivery, FileToStore, Job, Outcome
 from .errors import Code
 from .media.files import MediaError, check_file, fetch, strip_ref
 from .queue.jobs import check_later, claim_one, retry_later, transition
-from .registry.intake_form import IntakeForm
+from .registry.partner_api import PartnerApi
 from .registry.register import Register
 from .registry.staff_api import StaffApi
 from .states import PREPARE_STATES, RUNNABLE_STATES, TRACK_STATES, WRITE_STATES, State
@@ -34,7 +34,7 @@ class Context:
 
 def build_context(settings: Settings) -> Context:
     http = httpx.Client()
-    # Read only, whatever the account is allowed: this service writes through the Staff API.
+    # Read only, whatever the account is allowed: this service writes through the registry's APIs.
     engine = create_engine(settings.registry_database_url, pool_pre_ping=True,
                            execution_options={"postgresql_readonly": True})
     return make_context(settings, http, http, Register(engine, settings))
@@ -43,7 +43,8 @@ def build_context(settings: Settings) -> Context:
 def make_context(settings: Settings, http: httpx.Client, registry_http: httpx.Client,
                  register: Register) -> Context:
     api = StaffApi(settings, registry_http)
-    return Context(settings, http, register, Delivery(api, register, IntakeForm(api, settings)))
+    return Context(settings, http, register, Delivery(
+        api, PartnerApi(settings, registry_http), register, settings))
 
 
 # Files
@@ -178,10 +179,6 @@ def apply(session: Session, submission: Submission, outcome: Outcome, context: C
         else:
             submission.attempts = 0
         check_later(submission, settings.track_interval_seconds)
-    elif outcome.kind == "draft":
-        transition(session, submission, State.HELD_AS_DRAFT, error_detail=outcome.detail,
-                   error_code=outcome.code.value if outcome.code else None)
-        check_later(submission, settings.track_interval_seconds)
     elif outcome.kind == "finished":
         return registered(session, submission, outcome)
     elif outcome.kind == "waiting":
@@ -219,9 +216,24 @@ def registered(session: Session, submission: Submission, record: Any) -> list[in
 
 
 def track_form(session: Session, submission: Submission, context: Context) -> list[int]:
-    """Follow an intake form through approval to the register."""
+    """Follow a new farmer: its message, then the form made from it, then the register."""
+    if not submission.delivery.get("submission_id"):
+        form, failure = context.register.ingested(context.settings.sender_id, submission.message_id)
+        if failure:
+            transition(session, submission, State.REJECTED, error_code=Code.REGISTRY_REJECTED.value,
+                       error_detail=failure)
+            cascade(session, submission)
+            return []
+        if form is None:
+            check_later(submission, context.settings.track_interval_seconds)
+            return []
+        submission.delivery = {**submission.delivery, "submission_id": form}
     seen = context.register.progress(str(submission.delivery["submission_id"]), submission.pula_id)
     if seen.stage == "registered":
+        documents = context.register.documents(str(seen.internal_record_id),
+                                               submission.mapped_payload["sections"])
+        submission.delivery = {**submission.delivery, "documents": {
+            **(submission.delivery.get("documents") or {}), **documents}}
         return registered(session, submission, seen)
     if seen.stage in ("rejected", "gone"):
         rejected = seen.stage == "rejected"
@@ -232,7 +244,9 @@ def track_form(session: Session, submission: Submission, context: Context) -> li
         return []
     wanted = {"draft": State.HELD_AS_DRAFT, "pending_approval": State.PENDING_APPROVAL}.get(seen.stage)
     if wanted is not None and submission.state != wanted.value:
-        transition(session, submission, wanted, error_detail=seen.detail)
+        draft = wanted == State.HELD_AS_DRAFT
+        transition(session, submission, wanted, error_detail=seen.detail,
+                   error_code=Code.NEEDS_COMPLETION.value if draft else None)
     check_later(submission, context.settings.track_interval_seconds)
     return []
 
@@ -292,7 +306,8 @@ def _step(submission_id: int, context: Context) -> list[int]:
     with session_scope() as session:
         submission = session.get_one(Submission, submission_id)
         state = submission.state
-        if state in TRACK_STATES and (submission.delivery or {}).get("submission_id"):
+        if state in TRACK_STATES and not {"submission_id", "correlation_id"}.isdisjoint(
+                submission.delivery or {}):
             return track_form(session, submission, context)
         if not (state in TRACK_STATES or (state in WRITE_STATES and submission.next_attempt_at <= utcnow())):
             return []

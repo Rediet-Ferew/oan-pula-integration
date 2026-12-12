@@ -12,7 +12,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from ..config import get_settings as service_settings
 
 FARMER_REGISTER_ID = "a1a4d25a-1cd4-4356-abac-985a0b3c6bcd"
-FARMER_INTAKE_FORM_ID = "a1a4d25a-1cd4-4356-abac-8782382649"
 
 
 class Settings(BaseSettings):
@@ -25,7 +24,14 @@ class Settings(BaseSettings):
     admin_api_key: SecretStr = SecretStr("")
     max_request_bytes: int = 64 * 1024 * 1024
 
-    # The registry's Staff API, and the service account that submits to it.
+    # Partner API: new farmers as signed DCI messages.
+    partner_api_url: str = "http://farmer-registry-partner-api:8000"
+    partner_data_model: str = "PULA_TO_FARMER_INTAKE"
+    sender_id: str = "pula-partner"
+    signing_kid: str = ""
+    signing_private_key_pem: SecretStr = SecretStr("")
+
+    # The registry's Staff API, and the service account that makes change requests there.
     staff_api_url: str = "http://farmer-registry-staff-api:8000"
     staff_api_sender: str = "pula-writer"
     staff_api_timeout_seconds: float = 60.0
@@ -39,7 +45,6 @@ class Settings(BaseSettings):
     # empty, it sends the ids of the ETH-OAN pack.
     master_data_url: str = ""
     farmer_register_id: str = FARMER_REGISTER_ID
-    farmer_intake_form_id: str = FARMER_INTAKE_FORM_ID
     track_interval_seconds: int = 30
 
     # The Pula approver: a service account that approves what this service sent, new farmers and
@@ -105,6 +110,8 @@ def missing_settings(settings: Settings) -> list[str]:
     needed = {"DATABASE_URL": settings.database_url,
               "MAVUNO_API_KEY": settings.api_key.get_secret_value(),
               "MAVUNO_GEN2_REGISTRY_DATABASE_URL": settings.registry_database_url,
+              "MAVUNO_GEN2_SIGNING_KID": settings.signing_kid,
+              "MAVUNO_GEN2_SIGNING_PRIVATE_KEY_PEM": settings.signing_private_key_pem.get_secret_value(),
               "MAVUNO_GEN2_STAFF_API_URL": settings.staff_api_url,
               "MAVUNO_GEN2_TOKEN_URL": settings.token_url,
               "MAVUNO_GEN2_CLIENT_SECRET": settings.client_secret.get_secret_value()}

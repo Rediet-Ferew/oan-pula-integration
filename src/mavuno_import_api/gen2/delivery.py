@@ -1,16 +1,19 @@
-"""Getting one prepared farmer into the registry: an intake form, or change requests.
+"""Getting one prepared farmer into the registry: a DCI message, or change requests.
 
 Each step is written down as soon as it is done (`save`), outside any database transaction,
 so a worker that dies part way is carried on by the next one rather than starting again.
 """
+import base64
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from .config import Settings
 from .errors import Code
 from .registry.changes import check_land_woredas, plan_update
-from .registry.intake_form import IntakeForm, farmer_record_id, form_rows, only_missing
+from .registry.partner_api import PartnerApi
+from .registry.records import resolved
 from .registry.register import HeadNotReady, Register, Skipped, WriteRefused, national_id
 from .registry.staff_api import RegistryRefused, RegistryUnavailable, StaffApi
 
@@ -36,7 +39,7 @@ class Job:
     role: str
     payload: dict[str, Any]
     files: list[FileToStore] = field(default_factory=list)
-    # What is done so far: submission_id, documents {ref: id}, changes {section: {...}}.
+    # Progress: correlation_id, submission_id, documents {ref: id}, changes {section: {...}}.
     done: dict[str, Any] = field(default_factory=dict)
 
 
@@ -44,9 +47,8 @@ class Job:
 class Outcome:
     """What happened.
 
-    sent: in the registry, waiting for approval. draft: in the registry, for staff to complete
-    and submit. finished: nothing left to do. waiting: the
-    head is not registered yet. skipped, refused: it ends here. retry: try again later.
+    sent: in the registry. finished: nothing left to do. waiting: the head is not registered
+    yet. skipped, refused: it ends here. retry: try again later.
     """
 
     kind: str
@@ -61,9 +63,23 @@ class Outcome:
 Save = Callable[[dict[str, Any]], None]
 
 
+def record_of(job: Job) -> dict[str, Any]:
+    """The farmer as the registry's Pula enricher takes it: the form's sections, files inside."""
+    files: dict[str, Any] = {file.ref: {
+        "__type": "File", "name": file.filename, "type": file.mime,
+        "data": base64.b64encode(file.content).decode()} for file in job.files}
+    files.update(job.done.get("documents") or {})
+    sections = {name: kept for name, rows in job.payload["sections"].items()
+                if (kept := [row for source in rows if (row := resolved(source, files))])}
+    record: dict[str, Any] = {"pula_id": job.pula_id, "sections": sections}
+    if head := job.payload.get("head_pula_id"):
+        record["head_pula_id"] = head
+    return record
+
+
 class Delivery:
-    def __init__(self, api: StaffApi, register: Register, form: IntakeForm) -> None:
-        self.api, self.register, self.form = api, register, form
+    def __init__(self, api: StaffApi, partner: PartnerApi, register: Register, settings: Settings) -> None:
+        self.api, self.partner, self.register, self.settings = api, partner, register, settings
 
     def run(self, job: Job, save: Save) -> Outcome:
         """Send a farmer, or carry on with one. Safe to run again at any point."""
@@ -81,8 +97,8 @@ class Delivery:
             return Outcome("retry", str(error)[:300], Code.TRANSIENT)
 
     def _run(self, job: Job, save: Save) -> Outcome:
-        if job.done.get("submission_id"):  # started as a new farmer: it is carried on as one
-            return self._register(job, save)
+        if job.done.get("submission_id") or job.done.get("correlation_id"):
+            return Outcome("sent", operation="created")  # only its answer is awaited
         fin, rid = national_id(job.payload)
         existing = self.register.find_farmer(job.pula_id, fin, rid)
         land_only, update_only = job.role == "land_update", job.payload.get("mode") == "update"
@@ -107,72 +123,18 @@ class Delivery:
     # A new farmer
 
     def _register(self, job: Job, save: Save) -> Outcome:
-        submission_id, status = job.done.get("submission_id"), None
-        if submission_id:
-            status = self.register.draft_status(submission_id)
-        else:
-            # A worker that died before writing it down may have left a draft.
-            found = self.register.find_submission(farmer_record_id(job.message_id))
-            if found:
-                submission_id, status = found
-                self._note(job, save, submission_id=submission_id)
-        if status and status != "DRAFT":
-            return Outcome("sent", operation="created")
-        head = job.payload.get("head_pula_id")
-        household = self.register.household_of(str(head)) if head else None
+        if head := job.payload.get("head_pula_id"):
+            self.register.household_of(str(head))  # the enricher looks it up again
         if not self.register.asks_consent():
             self._drop_consent(job)
-        rows = form_rows(job.message_id, job.payload["sections"], self._documents(job, save), household,
-                         children_on_land=self.register.children_on_land())
-        try:
-            submission_id = self.form.fill(submission_id if status else None, rows)
-            self._note(job, save, submission_id=submission_id)
-        except RegistryRefused:
-            if self._submitted(job):
-                return Outcome("sent", operation="created")
-            self._discard(job, save)
-            raise
-        try:
-            self.form.finalize(submission_id)
-        except RegistryRefused as refused:
-            if self._submitted(job):
-                return Outcome("sent", operation="created")  # an earlier answer was lost on the way
-            if only_missing(refused.message):
-                # Answers Pula does not collect: staff fill them in and submit the form.
-                return Outcome("draft", refused.message, Code.NEEDS_COMPLETION, "created")
-            self._discard(job, save)
-            raise
+        job.done["correlation_id"] = self.partner.send(record_of(job), job.message_id)
+        save(job.done)
         return Outcome("sent", operation="created")
 
     @staticmethod
     def _drop_consent(job: Job) -> None:
         for row in job.payload["sections"].get("farmer_identity") or []:
             row.pop("consent_form", None)
-
-    @staticmethod
-    def _note(job: Job, save: Save, **values: Any) -> None:
-        job.done.update(values)
-        save(job.done)
-
-    def _draft_of(self, job: Job) -> tuple[str, str] | None:
-        """(submission id, draft status) as the registry has it now."""
-        return self.register.find_submission(farmer_record_id(job.message_id))
-
-    def _submitted(self, job: Job) -> bool:
-        found = self._draft_of(job)
-        return found is not None and found[1] != "DRAFT"
-
-    def _discard(self, job: Job, save: Save) -> None:
-        """Remove a draft the registry refused. Only ever a draft, and only our own."""
-        found = self._draft_of(job)
-        if found is None or found[1] != "DRAFT":
-            return
-        try:
-            self.form.discard(found[0])
-        except (RegistryRefused, RegistryUnavailable):
-            return  # left for an officer to remove
-        job.done.pop("submission_id", None)
-        save(job.done)
 
     # A registered farmer
 
@@ -182,7 +144,7 @@ class Delivery:
             self._drop_consent(job)
         changes: dict[str, dict[str, Any]] = job.done.setdefault("changes", {})
         self._refresh(changes)
-        plan = plan_update(self.register, self.form.settings, message_id=job.message_id, existing=existing,
+        plan = plan_update(self.register, self.settings, message_id=job.message_id, existing=existing,
                            payload=job.payload, documents=self._documents(job, save))
         if plan.left_out:
             job.done["left_out"] = sorted(plan.left_out)

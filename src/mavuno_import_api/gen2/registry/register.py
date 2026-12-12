@@ -12,7 +12,7 @@ from sqlalchemy import Connection, Engine, text
 from ..config import Settings
 from ..errors import Code
 from ..normalise.text import digits
-from .intake_form import CROP_REGISTER
+from .records import CROP_REGISTER
 
 TEMPORARY_ID_PREFIX = "TEMP-"
 TABLES = frozenset({"farmers", "households", "household_members", "farmer_phones", "lands", "crops",
@@ -230,20 +230,36 @@ class Register:
 
     # What was submitted
 
-    def find_submission(self, farmer_record_id: str) -> tuple[str, str] | None:
-        """(submission id, draft status) of the intake form holding this record."""
+    def ingested(self, sender_id: str, message_id: str) -> tuple[str | None, str | None]:
+        """(intake form made from a message, why it failed). Neither: it is still being read."""
         with self.engine.connect() as connection:
             row = connection.execute(text(
-                "SELECT s.submission_id, s.draft_status FROM g2p_intake_form_farmers f "
-                "JOIN g2p_intake_form_submissions s ON s.submission_id = f.submission_id "
-                "WHERE f.internal_record_id = :id LIMIT 1"), {"id": farmer_record_id}).first()
-        return (str(row[0]), str(row[1])) if row else None
+                "SELECT c.intake_form_submission_id, CASE "
+                "WHEN r.classification_status = 'FAILED' THEN r.classification_latest_error_code "
+                "WHEN c.transformation_status = 'FAILED' THEN c.transformation_latest_error_code "
+                "WHEN c.ingestion_status = 'FAILED' THEN c.ingestion_latest_error_code END, "
+                "'FAILED' IN (r.classification_status, c.transformation_status, c.ingestion_status) "
+                "FROM incoming_raw_data r LEFT JOIN incoming_classified_data c USING (ingest_id) "
+                "WHERE r.partner_id = :sender AND r.ingest_message_id = :message "
+                "ORDER BY r.receipt_date_time DESC LIMIT 1"),
+                {"sender": sender_id, "message": message_id}).first()
+        if row is None:
+            return None, None
+        if row[2]:
+            return None, f"the registry could not process the message ({row[1] or 'no reason given'})"
+        return row[0], None
 
-    def draft_status(self, submission_id: str) -> str | None:
-        with self.engine.connect() as connection:
-            return connection.scalar(text(
-                "SELECT draft_status FROM g2p_intake_form_submissions WHERE submission_id = :id"),
-                {"id": submission_id})
+    def documents(self, farmer_id: str, sections: dict[str, list[dict[str, Any]]]) -> dict[str, str]:
+        """The ids the registry gave a registered farmer's files, by their ref."""
+        found: dict[str, str] = {}
+        lands = {str(land["land_id"]): land for land in self.children("lands", farmer_id)}
+        held = [(row, self.record("farmers", farmer_id)) for row in sections.get("farmer_photo") or []]
+        held += [(row, lands.get(str(row.get("land_id")))) for row in sections.get("farmer_lands") or []]
+        for row, stored in held:
+            for key, value in row.items():
+                if isinstance(value, dict) and "__media_ref" in value and (stored or {}).get(key):
+                    found[value["__media_ref"]] = str(stored[key])
+        return found
 
     def progress(self, submission_id: str, pula_id: str) -> Progress:
         """Where a submitted farmer is: on the form, in approval, or in the register."""
