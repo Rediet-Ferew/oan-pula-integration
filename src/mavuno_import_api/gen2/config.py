@@ -24,14 +24,15 @@ class Settings(BaseSettings):
     admin_api_key: SecretStr = SecretStr("")
     max_request_bytes: int = 64 * 1024 * 1024
 
-    # Partner API: new farmers as signed DCI messages.
+    # Partner API: new farmers, and updates one section per message, as signed DCI messages.
     partner_api_url: str = "http://farmer-registry-partner-api:8000"
     partner_data_model: str = "PULA_TO_FARMER_INTAKE"
+    partner_update_data_model: str = "PULA_TO_FARMER_INTAKE"
     sender_id: str = "pula-partner"
     signing_kid: str = ""
     signing_private_key_pem: SecretStr = SecretStr("")
 
-    # The registry's Staff API, and the service account that makes change requests there.
+    # The registry's Staff API (Master Data's locations), and its service account.
     staff_api_url: str = "http://farmer-registry-staff-api:8000"
     staff_api_sender: str = "pula-writer"
     staff_api_timeout_seconds: float = 60.0

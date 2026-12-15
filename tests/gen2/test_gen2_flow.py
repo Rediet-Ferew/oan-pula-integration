@@ -1,4 +1,4 @@
-"""A record from Pula to the register: DCI messages for new farmers, change requests for the rest."""
+"""A record from Pula to the register: signed DCI messages for new farmers, and one per section for updates."""
 import base64
 
 import httpx
@@ -361,9 +361,10 @@ def test_an_update_becomes_change_requests_and_waits(api, context, registry):
     drain(context)
     assert get("ET-0002-1").state == "pending_approval"
     assert farmer_of(registry, "ET-0002-1")["first_name"] == "Abebe"
-    # Only what differs; and the head's own line in the household, whose name changed.
-    assert set(sections_of(registry)) == {"farmer_personal_details", "farmer_lands",
-                                          "household_household_household_member_section_02"}
+    # Only what differs. The head's own line in the household changed too, which the registry
+    # takes no update to: it is reported, not sent.
+    assert set(sections_of(registry)) == {"farmer_personal_details", "farmer_lands"}
+    assert any("hh_members" in warning["field"] for warning in get("ET-0002-1").warnings)
     registry.decide()
     drain(context)
     row = get("ET-0002-1")
@@ -395,7 +396,8 @@ def test_an_update_never_clears_a_field(api, context, registry):
     assert registry.rows("g2p_register_crops")
 
 
-def test_crops_on_a_new_land_wait_for_the_land(api, context, registry):
+def test_a_new_land_goes_and_crops_are_reported(api, context, registry):
+    """The registry takes an update to lands, not to crops: a crop change is left out, with a warning."""
     register(api, context, registry)
     payload = single()
     lands = payload["farmer"]["production"]["land_information"]
@@ -405,16 +407,115 @@ def test_crops_on_a_new_land_wait_for_the_land(api, context, registry):
     post(api, payload)
     drain(context)
     assert [row["section_id"] for row in registry.pending()] == ["farmer_lands"]
-    registry.decide()
-    drain(context)
-    assert {row["section_id"] for row in registry.pending()} == {
-        "farmer_crops", "farmer_livestock", "farmer_farm_inputs"}
+    assert any("farmer_crops" in warning["field"] for warning in get("ET-0002-1").warnings)
     registry.decide()
     drain(context)
     assert get("ET-0002-1").state == "registered"
-    land = registry.rows("g2p_register_lands", land_id="LAND-9")[0]
-    assert land["internal_record_id"] in {
-        row["link_internal_record_id"] for row in registry.rows("g2p_register_crops")}
+    assert registry.rows("g2p_register_lands", land_id="LAND-9")
+    assert len(registry.rows("g2p_register_crops")) == 1
+
+
+def updates(registry):
+    return [record for name, record in registry.calls if name == "ingest_data" and "section" in record]
+
+
+def test_an_update_is_one_signed_message_per_section(api, context, registry):
+    """The stand-in checks the signature, the data model and that no row names a record id."""
+    register(api, context, registry)
+    farmer = farmer_of(registry, "ET-0002-1")
+    payload = changed(total_land_area=2.5)
+    payload["farmer"]["names"]["english"]["given"] = "Bekele"
+    post(api, payload)
+    drain(context)
+    sent = {record["section"]: record for record in updates(registry)}
+    assert set(sent) == {"farmer_personal_details", "farmer_lands"}
+    for record in sent.values():
+        assert record["functional_record_id"] == farmer["functional_record_id"] and "pula_id" not in record
+        assert record["import_source"] == "PULA" and set(record["sections"]) == {record["section"]}
+    assert sent["farmer_personal_details"]["sections"]["farmer_personal_details"] == [{"first_name": "Bekele"}]
+    (land,) = sent["farmer_lands"]["sections"]["farmer_lands"]
+    assert land == {"land_id": "LAND-1", "land_size": 2.5}  # its key, and what changes
+    changes = get("ET-0002-1").delivery["changes"]
+    assert {change["status"] for change in changes.values()} == {"PENDING"}
+    assert all(change["id"] and change["message_id"].endswith(":" + section) for section, change in changes.items())
+
+
+def on_a_form_not_ours(api, context, registry):
+    """A farmer on a pending form this service does not follow, as one staff entered."""
+    post(api, single())
+    drain(context)
+    assert get("ET-0002-1").state == "pending_approval"
+    with session_scope() as session:
+        session.get_one(Submission, get("ET-0002-1").id).state = "cancelled"
+
+
+def on_a_form_not_ours(api, context, registry):
+    """A farmer on a pending form this service does not follow, as one staff entered."""
+    post(api, single())
+    drain(context)
+    assert get("ET-0002-1").state == "pending_approval"
+    with session_scope() as session:
+        session.get_one(Submission, get("ET-0002-1").id).state = "cancelled"
+
+
+def test_a_registry_that_answers_with_the_change_request(api, context, registry):
+    """Its Partner API makes the change request at once, and refuses at once while another waits."""
+    registry.change_request_at_once = True
+    register(api, context, registry)
+    farmer = farmer_of(registry, "ET-0002-1")["internal_record_id"]
+    registry._create_change_request({
+        "register_id": FARMER, "section_register_id": "493153d5-07ef-4743-8efd-07f4099772b9",
+        "section_id": "farmer_lands", "tab_id": f"tab-{FARMER}", "internal_record_id": farmer,
+        "change_payload": [{"edit_action": "ADD", "land_id": "X", "link_internal_record_id": farmer}]})
+    payload = changed(total_land_area=2.5)
+    payload["farmer"]["names"]["english"]["given"] = "Bekele"
+    post(api, payload)
+    drain(context)
+    changes = get("ET-0002-1").delivery["changes"]
+    assert changes["farmer_personal_details"]["status"] == "PENDING" and changes["farmer_personal_details"]["id"]
+    assert changes["farmer_lands"]["status"] == "WAITING"
+    registry.decide()
+    drain(context)
+    registry.decide()
+    drain(context)
+    assert get("ET-0002-1").state == "registered"
+    assert farmer_of(registry, "ET-0002-1")["first_name"] == "Bekele"
+
+
+def test_a_farmer_on_a_form_is_changed_there(api, context, registry):
+    """A record for a farmer still waiting for approval changes its form, not the register."""
+    on_a_form_not_ours(api, context, registry)
+    payload = changed(total_land_area=2.5)
+    payload["farmer"]["names"]["english"]["given"] = "Bekele"
+    post(api, payload)
+    drain(context)
+    row = get("ET-0002-1")
+    assert (row.state, row.operation) == ("registered", "updated") and row.internal_record_id is None
+    assert {change["status"] for change in row.delivery["changes"].values()} == {"APPLIED"}
+    for record in updates(registry):
+        assert record["pula_id"] == "ET-0002-1" and "functional_record_id" not in record
+    assert registry.pending() == [] and registry.rows("g2p_register_farmers") == []
+    form = registry.rows("g2p_intake_form_farmers")[0]
+    assert form["first_name"] == "Bekele"
+    registry.approve_forms()
+    drain(context)
+    assert farmer_of(registry, "ET-0002-1")["first_name"] == "Bekele"
+    assert float(registry.rows("g2p_register_lands")[0]["land_size"]) == 2.5
+    assert get("ET-0002-1").state == "registered"
+
+
+def test_a_row_a_form_does_not_have_is_refused_and_the_rest_applied(api, context, registry):
+    on_a_form_not_ours(api, context, registry)
+    payload = single()
+    payload["farmer"]["contact"]["phones"].append({"number": "251944000555", "type": "secondary"})
+    payload["farmer"]["names"]["english"]["given"] = "Bekele"
+    post(api, payload, path="update")
+    drain(context)
+    row = get("ET-0002-1")
+    assert (row.state, row.error_code) == ("rejected", "registry_rejected")
+    assert row.error_detail.startswith("farmer_phones: ") and "the form has no phone_number" in row.error_detail
+    assert "farmer_personal_details" in row.error_detail.split("(applied: ")[1]
+    assert registry.rows("g2p_intake_form_farmers")[0]["first_name"] == "Bekele"
 
 
 def test_one_section_refused_does_not_stop_the_others(api, context, registry):
@@ -459,9 +560,12 @@ def test_an_update_waits_behind_someone_elses_change_request(api, context, regis
     post(api, changed(total_land_area=2.5))
     drain(context, 6)
     assert get("ET-0002-1").state == "pending_approval" and len(registry.pending()) == 1
+    assert get("ET-0002-1").delivery["changes"]["farmer_lands"]["status"] == "WAITING"
     registry.decide()
     drain(context)
     assert len(registry.pending()) == 1  # ours, now
+    # Sent again once, under a new id: a message id is taken once.
+    assert get("ET-0002-1").delivery["changes"]["farmer_lands"]["attempt"] == 2
     registry.decide()
     drain(context)
     assert get("ET-0002-1").state == "registered"
@@ -470,7 +574,7 @@ def test_an_update_waits_behind_someone_elses_change_request(api, context, regis
 
 def test_a_lost_answer_never_asks_for_a_change_twice(api, context, registry):
     register(api, context, registry)
-    registry.lose_answer_of = "create_change_request"
+    registry.lose_answer_of = "ingest_data"
     post(api, changed(total_land_area=2.5))
     drain(context, 5)
     assert len(registry.rows("g2p_register_change_requests")) == 1
@@ -493,7 +597,9 @@ def test_a_new_member_joins_the_household_on_update(api, context, registry):
     registry.approve_forms()
     drain(context)
     assert get("ET-0001-1-w").state == "registered"
-    assert len(registry.rows("g2p_register_household_members")) == 3
+    # The member is a farmer of the household; the head's roster is not changed by an update.
+    assert len(registry.rows("g2p_register_household_members")) == 1  # as the head first sent it
+    assert any("hh_members" in warning["field"] for warning in get("ET-0002-1").warnings)
     household = registry.rows("g2p_register_households")[0]["internal_record_id"]
     assert farmer_of(registry, "ET-0001-1-w")["link_internal_record_id"] == household
 
@@ -580,19 +686,22 @@ def test_a_farm_id_is_never_changed(api, context, registry):
     assert registry.pending() == []
 
 
-def test_an_update_fills_in_a_missing_farm_id(api, context, registry):
+def test_a_missing_farm_id_is_never_filled_in(api, context, registry):
+    """The registry sets no pula_id through an update: the rest is changed, the farm_id reported."""
     registry.insert("g2p_register_farmers", internal_record_id="legacy", functional_record_id="FR-1",
                     foundational_id="4444 5555 6666", record_status="ACTIVE")
     post(api, single("ET-NEW", "444455556666"))
     drain(context)
-    assert "/mavuno/imports/update" in get("ET-NEW").error_detail
+    assert "with no farm_id" in get("ET-NEW").error_detail
     payload = single("ET-NEW", "444455556666")
     payload["source_metadata"]["again"] = True
     post(api, payload, path="update")
     drain(context)
     registry.decide()
     drain(context)
-    assert farmer_of(registry, "ET-NEW")["internal_record_id"] == "legacy"
+    assert registry.rows("g2p_register_farmers", internal_record_id="legacy")[0]["pula_id"] is None
+    assert not any("pula_id" in str(record) for name, record in registry.calls if name == "ingest_data")
+    assert any("pula_id" in warning["field"] for warning in get("ET-NEW").warnings)
 
 
 def test_update_never_creates(api, context, registry):

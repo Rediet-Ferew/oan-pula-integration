@@ -223,9 +223,9 @@ def test_it_approves_what_the_service_really_sends(api, context, awe, registry):
     post(api, payload)
     drain(context)
     sent = [str(row["change_request_id"]) for row in registry.pending()]
-    assert len(sent) == 3
+    assert len(sent) == 2  # the name, and the land
     awe[0].tasks = [task(f"u{i}", request, kind=CHANGE) for i, request in enumerate(sent)]
-    assert run(awe, registry) == {"approved": 3, "left": 0}
+    assert run(awe, registry) == {"approved": 2, "left": 0}
 
 
 def test_the_approver_is_off_unless_asked_for():

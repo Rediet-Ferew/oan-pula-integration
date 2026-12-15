@@ -1,12 +1,15 @@
-"""A registered farmer's update, as change requests.
+"""A farmer's update, as Partner API messages: one per section that changes.
 
-One change request covers one section of one record, and the registry allows one undecided
-per record and section, so an update becomes several. Only what differs from the register is
-sent. An empty value never clears a field, and a section's screen decides which fields it
-may change.
+The registry takes one section of one farmer per message (farmer-registry pula_ingest.py,
+docs/pula-intake.md) and matches each row to the farmer's records itself: a registered farmer's
+section becomes one change request, a farmer still on a draft or pending form has the section
+written on the form. Here only what differs from the register (or the form) is worked out, so an
+update that changes nothing sends nothing. An empty value never clears a field, and a section's
+screen decides which fields it may change.
 
-What a change request cannot do yet is worked out again later: crops on a land that is
-itself still waiting for approval are sent once that land is in the register.
+A phone row names its record by phone_number and a land row by land_id, and carries only the
+fields that change; a new row carries all of its fields. The registry takes no update to
+membership, crops, livestock, farm inputs or the household: a change there is reported as left out.
 """
 import json
 from dataclasses import dataclass, field
@@ -14,7 +17,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from .records import HOUSEHOLD_REGISTER, record_id, resolved
+from .records import HOUSEHOLD_REGISTER, resolved
 from .register import Register, Section, WriteRefused, reference_woreda
 from ..config import Settings
 from ..errors import Code
@@ -22,38 +25,42 @@ from ..errors import Code
 # The mapped sections merged into the farmer's own record.
 FARMER_SECTIONS = ("farmer_household_lookup", "farmer_identity", "farmer_personal_details", "farmer_photo",
                    "farmer_socio_economic_health", "farmer_location", "farmer_documents")
-# Which screen section takes a field shown on several.
-PREFERRED = ("farmer_identity", "farmer_personal_details", "farmer_location", "farmer_socio_economic_health",
-             "farmer_header", "farmer_email")
-# What identifies the farmer's place in the register stays as it was.
-FIXED_FIELDS = frozenset({"import_source", "is_household_head", "record_status"})
+# The farmer's own sections the registry lets an update change (pula_ingest.py), in the order
+# that takes a field shown on several.
+OWN_SECTIONS = ("farmer_identity", "farmer_personal_details", "farmer_location", "farmer_socio_economic_health",
+                "farmer_email", "farmer_documents", "farmer_photo")
+# Every section the registry takes an update to.
+REGISTRY_TAKES = frozenset({*OWN_SECTIONS, "farmer_phones", "farmer_lands"})
+# Never set by an update: the registry refuses a section naming any (its PROTECTED), and what
+# identifies the farmer's place in the register stays as it was.
+FIXED_FIELDS = frozenset({
+    "internal_record_id", "link_internal_record_id", "functional_record_id", "submission_id",
+    "application_reference", "record_status", "record_name", "search_text", "created_by", "created_at",
+    "last_approved_at", "last_approved_by", "pula_id", "import_source", "oan_documents",
+    "matched_household_id", "is_household_head"})
 # The registry works these out from the household's members.
 COUNTED_FIELDS = frozenset({"size_of_group", "number_of_male_members", "number_of_female_members",
                             "household_head"})
 MEMBERS_SECTION = "household_household_household_member_section_02"
-# Mapped section -> screen section, register table, what makes two rows the same one.
-CHILDREN = (("farmer_crops_intake", "farmer_crops", "crops", "commodity"),
+MEMBER_NAMES = ("first_name", "middle_name", "last_name")
+# Mapped section -> the message's section, register table, the fields naming its record (none: one record).
+CHILDREN = (("farmer_crops_intake", "farmer_crops", "crops", ("commodity",)),
             ("farmer_farm_inputs_intake", "farmer_farm_inputs", "farm_inputs", None),
-            ("farmer_livestock_intake", "farmer_livestock", "livestocks", "livestock_type"))
+            ("farmer_livestock_intake", "farmer_livestock", "livestocks", ("livestock_type",)))
 
 
 @dataclass(frozen=True)
 class Change:
-    """One change request to make."""
+    """One section's message: its name (the registry's section mnemonic) and its rows."""
 
-    key: str  # the section; each is sent once per update
-    register_id: str
-    record_id: str
-    section: Section
+    section: str
     rows: list[dict[str, Any]]
 
 
 @dataclass
 class Plan:
     changes: list[Change] = field(default_factory=list)
-    # Something must be approved before the rest can be sent.
-    waiting: bool = False
-    # Fields no screen lets a change request set.
+    # Fields no screen lets an update set.
     left_out: set[str] = field(default_factory=set)
 
 
@@ -84,39 +91,46 @@ def differences(stored: dict[str, Any], sent: dict[str, Any]) -> dict[str, Any]:
 
 
 class Planner:
-    def __init__(self, register: Register, settings: Settings, message_id: str, documents: dict[str, str]):
-        self.register, self.settings = register, settings
-        self.message_id, self.documents = message_id, documents
+    """What differs from the farmer's records, in the register or, with `form`, on that form."""
+
+    def __init__(self, register: Register, settings: Settings, documents: dict[str, Any],
+                 form: str | None = None):
+        self.register, self.settings, self.documents, self.form = register, settings, documents, form
         self.plan = Plan()
         self.screens = register.sections(settings.farmer_register_id)
 
+    def _children(self, table: str, link: str) -> list[dict[str, Any]]:
+        return self.register.children(table, link, self.form)
+
     def _allowed(self, section: Section, row: dict[str, Any]) -> dict[str, Any]:
-        kept = {key: value for key, value in row.items() if key in section.fields}
+        kept = {key: value for key, value in row.items() if key in section.fields and key not in FIXED_FIELDS}
         self.plan.left_out |= {f"{section.section_id}.{key}" for key in set(row) - set(kept)}
         return kept
 
-    def _section(self, section_id: str) -> Section:
-        section = self.screens.get(section_id)
+    def _section(self, section_id: str, screens: dict[str, Section] | None = None) -> Section:
+        section = (self.screens if screens is None else screens).get(section_id)
         if section is None:
             raise WriteRefused(Code.REGISTRY_REJECTED,
                                f"the registry shows no section {section_id} to change")
         return section
 
-    def _add(self, section: Section, record: str, rows: list[dict[str, Any]], *,
-             register_id: str | None = None) -> None:
-        if rows:
-            self.plan.changes.append(Change(section.section_id, register_id or self.settings.farmer_register_id,
-                                            record, section, rows))
+    def _add(self, name: str, rows: list[dict[str, Any] | None]) -> None:
+        if not (kept := [row for row in rows if row]):
+            return
+        if name not in REGISTRY_TAKES:
+            self.plan.left_out.add(f"{name} (the registry takes no update to it)")
+            return
+        self.plan.changes.append(Change(name, kept))
 
-    def _row(self, section: Section, current: dict[str, Any] | None, sent: dict[str, Any], *, link: str,
-             new_id: str) -> dict[str, Any] | None:
-        """A table row to add, or to change where it differs."""
+    def _row(self, section: Section, current: dict[str, Any] | None, sent: dict[str, Any],
+             key: tuple[str, ...] = ()) -> dict[str, Any] | None:
+        """A row to add, or what changes in the record its key names; None when nothing does."""
         if current is None:
-            return {**self._allowed(section, sent), "edit_action": "ADD", "internal_record_id": new_id,
-                    "link_internal_record_id": link}
+            return self._allowed(section, sent) or None
         changed = self._allowed(section, differences(current, sent))
-        return {**changed, "edit_action": "UPDATE",
-                "internal_record_id": str(current["internal_record_id"])} if changed else None
+        if not changed:
+            return None
+        return {**{name: sent[name] for name in key if sent.get(name) not in (None, "")}, **changed}
 
     # The farmer
 
@@ -125,90 +139,80 @@ class Planner:
         for name in FARMER_SECTIONS:
             for row in sections.get(name) or []:
                 sent.update(resolved(row, self.documents))
-        changed = {key: value for key, value in differences(existing, sent).items()
-                   if key not in FIXED_FIELDS}
-        own = [section for section in self.screens.values()
-               if section.section_register_id == self.settings.farmer_register_id]
-        own.sort(key=lambda section: PREFERRED.index(section.section_id)
-                 if section.section_id in PREFERRED else len(PREFERRED))
-        for section in own:
+        changed = differences(existing, sent)
+        self.plan.left_out |= {key for key in changed if key in FIXED_FIELDS}
+        changed = {key: value for key, value in changed.items() if key not in FIXED_FIELDS}
+        for name in OWN_SECTIONS:
+            section = self.screens.get(name)
+            if section is None or section.section_register_id != self.settings.farmer_register_id:
+                continue
             fields = {key: changed.pop(key) for key in list(changed) if key in section.fields}
-            if fields:
-                self._add(section, str(existing["internal_record_id"]), [{**fields, "edit_action": "UPDATE"}])
+            self._add(name, [fields])
         self.plan.left_out |= set(changed)
 
     def phones(self, farmer_id: str, sent: list[dict[str, Any]]) -> None:
         section, rows = self._section("farmer_phones"), []
-        current = self.register.children("farmer_phones", farmer_id)
+        current = self._children("farmer_phones", farmer_id)
         primary = next((phone["phone_number"] for phone in sent if phone.get("is_primary")), None)
-        for index, phone in enumerate(sent):
+        for phone in sent:
             match = next((row for row in current if row["phone_number"] == phone["phone_number"]), None)
-            rows.append(self._row(section, match, phone, link=farmer_id,
-                                  new_id=record_id(self.message_id, "farmer_phones", index)))
+            rows.append(self._row(section, match, phone, ("phone_number",)))
         numbers = {phone["phone_number"] for phone in sent}
         if primary:
-            rows += [{"edit_action": "UPDATE", "internal_record_id": str(row["internal_record_id"]),
-                      "is_primary": False}
+            rows += [{"phone_number": row["phone_number"], "is_primary": False}
                      for row in current if row.get("is_primary") and row["phone_number"] not in numbers]
-        self._add(section, farmer_id, [row for row in rows if row])
+        self._add("farmer_phones", rows)
 
     def membership(self, farmer_id: str, sent: list[dict[str, Any]]) -> None:
         wanted = next((row for row in sent if row), None)
         if not wanted:
             return
-        section = self._section("farmer_membership")
-        current = self.register.children("membership_details", farmer_id)
-        row = self._row(section, current[0] if current else None, wanted, link=farmer_id,
-                        new_id=record_id(self.message_id, "farmer_membership", 0))
-        self._add(section, farmer_id, [row] if row else [])
+        section = self.screens.get("farmer_membership")
+        if section is None:
+            return
+        current = self._children("membership_details", farmer_id)
+        self._add("farmer_membership", [self._row(section, current[0] if current else None, wanted)])
 
-    # Lands, and what is on them
+    # Lands, and what the farmer grows and keeps
 
-    def lands(self, farmer_id: str, sent: list[dict[str, Any]]) -> dict[str, str | None]:
-        """land_ref -> the land's id in the register, or None while it is still to be approved."""
+    def lands(self, farmer_id: str, sent: list[dict[str, Any]]) -> None:
         if not sent:
-            return {}
+            return
         section, rows = self._section("farmer_lands"), []
-        current = self.register.children("lands", farmer_id)
-        ids: dict[str, str | None] = {}
-        for index, source in enumerate(sent):
+        current = self._children("lands", farmer_id)
+        for source in sent:
             land = resolved(source, self.documents)
-            reference = str(land.pop("land_ref"))
-            new_id = record_id(self.message_id, "farmer_lands", index)
-            match = next((row for row in current if str(row["internal_record_id"]) == new_id or (
-                land.get("land_id") and row.get("land_id") == land["land_id"])), None)
+            land.pop("land_ref", None)
+            match = next((row for row in current if land.get("land_id") and row.get("land_id") == land["land_id"]),
+                         None)
             if match is None and not land.get("land_id"):
                 # Without an id, the same land sent again is recognised by what it says.
                 match = next((row for row in current if not row.get("land_id")
                               and row.get("land_ownership_type") == land.get("land_ownership_type")
                               and same(row.get("land_size") or 0, land.get("land_size") or 0)), None)
-            ids[reference] = str(match["internal_record_id"]) if match else None
-            rows.append(self._row(section, match, land, link=farmer_id, new_id=new_id))
-        self._add(section, farmer_id, [row for row in rows if row])
-        return ids
-
-    def land_children(self, farmer_id: str, sections: dict[str, list[dict[str, Any]]],
-                      lands: dict[str, str | None]) -> None:
-        on_land = self.register.children_on_land()
-        for name, section_id, table, key in CHILDREN:
-            rows: list[dict[str, Any] | None] = []
-            held_up = False
-            for index, source in enumerate(sections.get(name) or []):
-                child = resolved(source, self.documents)
-                link = lands.get(str(child.pop("link_land_ref", None))) if on_land else farmer_id
-                if link is None:
-                    held_up = True
-                    break
-                match = next((row for row in self.register.children(table, link)
-                              if key is None or row.get(key) == child.get(key)), None)
-                rows.append(self._row(self._section(section_id), match, child, link=link,
-                                      new_id=record_id(self.message_id, name, index)))
-            if held_up:
-                # The whole section waits: a second request on it would be refused meanwhile.
-                self.plan.waiting = True
+            row = self._row(section, match, land, ("land_id",))
+            if row and match is not None and not land.get("land_id"):
+                # The registry names a land by its land_id: one without cannot be changed, only added.
+                self.plan.left_out.add("farmer_lands: a land without land_id")
                 continue
-            if rows:
-                self._add(self._section(section_id), farmer_id, [row for row in rows if row])
+            rows.append(row)
+        self._add("farmer_lands", rows)
+
+    def children(self, farmer_id: str, sections: dict[str, list[dict[str, Any]]]) -> None:
+        """Crops, farm inputs and livestock: the farmer's, whatever land Pula put them on."""
+        for name, section_id, table, key in CHILDREN:
+            sent, section = sections.get(name) or [], self.screens.get(section_id)
+            if not sent or section is None:
+                continue
+            current = self._children(table, farmer_id)
+            rows = []
+            for source in sent[:1] if key is None else sent:  # a section without a key is one record
+                child = resolved(source, self.documents)
+                child.pop("link_land_ref", None)
+                match = next((row for row in current if key is None or all(
+                    str(row.get(part) or "") == str(child.get(part) or "") for part in key)), None)
+                rows.append(self._row(section, match, child, key or ()))
+            self._add(section_id, rows)
 
     # The household
 
@@ -217,45 +221,40 @@ class Planner:
         members = sections.get("hh_members") or []
         if not information and not members:
             return
+        stored = self.register.record("households", household_id, self.form)
+        if self.form and stored is None:
+            return  # a member's household is changed through its head
         screens = self.register.sections(HOUSEHOLD_REGISTER)
-        stored = self.register.record("households", household_id)
         section = screens.get("household_information")
         if stored and information and section:
-            changed = self._allowed(section, differences(stored, {
-                key: value for key, value in information[0].items() if key not in COUNTED_FIELDS}))
-            if changed:
-                self._add(section, household_id, [{**changed, "edit_action": "UPDATE"}],
-                          register_id=HOUSEHOLD_REGISTER)
+            self._add("household_information", [self._allowed(section, differences(stored, {
+                key: value for key, value in information[0].items() if key not in COUNTED_FIELDS}))])
         section = screens.get(MEMBERS_SECTION)
-        if section is None:
+        if section is None or not members:
             return
-        current = self.register.children("household_members", household_id)
+        current = self._children("household_members", household_id)
 
         def name(row: dict[str, Any]) -> tuple[str, ...]:
-            return tuple(str(row.get(key) or "").casefold() for key in ("first_name", "middle_name", "last_name"))
+            return tuple(str(row.get(key) or "").strip().casefold() for key in MEMBER_NAMES)
 
-        rows = []
-        for index, member in enumerate(members):
-            match = next((row for row in current if name(row) == name(member)), None)
-            rows.append(self._row(section, match, member, link=household_id,
-                                  new_id=record_id(self.message_id, "hh_members", index)))
-        self._add(section, household_id, [row for row in rows if row], register_id=HOUSEHOLD_REGISTER)
+        self._add("hh_members", [self._row(section, next((row for row in current if name(row) == name(member)),
+                                                          None), member, MEMBER_NAMES) for member in members])
 
 
-def plan_update(register: Register, settings: Settings, *, message_id: str, existing: dict[str, Any],
-                payload: dict[str, Any], documents: dict[str, str]) -> Plan:
-    """Every change request a farmer's update needs now."""
+def plan_update(register: Register, settings: Settings, *, existing: dict[str, Any], payload: dict[str, Any],
+                documents: dict[str, Any], form: str | None = None) -> Plan:
+    """Every section a farmer's update changes; `form`: the farmer is on that form, not registered."""
     sections: dict[str, list[dict[str, Any]]] = payload["sections"]
     farmer_id = str(existing["internal_record_id"])
-    planner = Planner(register, settings, message_id, documents)
+    planner = Planner(register, settings, documents, form)
     if "farmer_identity" in sections:
         planner.farmer(existing, sections)
         planner.phones(farmer_id, sections.get("farmer_phones") or [])
         planner.membership(farmer_id, sections.get("farmer_membership") or [])
         if existing.get("link_internal_record_id"):
             planner.household(str(existing["link_internal_record_id"]), sections)
-    lands = planner.lands(farmer_id, sections.get("farmer_lands") or [])
-    planner.land_children(farmer_id, sections, lands)
+    planner.lands(farmer_id, sections.get("farmer_lands") or [])
+    planner.children(farmer_id, sections)
     return planner.plan
 
 

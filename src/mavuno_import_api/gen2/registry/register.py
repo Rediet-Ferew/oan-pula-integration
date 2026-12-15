@@ -12,7 +12,6 @@ from sqlalchemy import Connection, Engine, text
 from ..config import Settings
 from ..errors import Code
 from ..normalise.text import digits
-from .records import CROP_REGISTER
 
 TEMPORARY_ID_PREFIX = "TEMP-"
 TABLES = frozenset({"farmers", "households", "household_members", "farmer_phones", "lands", "crops",
@@ -122,30 +121,42 @@ class Register:
             return self._find(connection, pula_id, fin, rid)
 
     @staticmethod
-    def _find(connection: Connection, pula_id: str, fin: str | None,
-              rid: str | None) -> dict[str, Any] | None:
-        queries = [("pula_id = :value", pula_id)]
+    def _find(connection: Connection, pula_id: str, fin: str | None, rid: str | None, *,
+              on_form: bool = False) -> dict[str, Any] | None:
+        queries = [("f.pula_id = :value", pula_id)]
         if fin:
-            queries.append(("replace(foundational_id, ' ', '') = :value", fin))
+            queries.append(("replace(f.foundational_id, ' ', '') = :value", fin))
         if rid:
-            queries.append(("rid = :value", rid))
+            queries.append(("f.rid = :value", rid))
+        # A form the registry still changes in place: a draft or one awaiting approval
+        # (farmer-registry pula_ingest.py). Approved and not yet registered, it is still found,
+        # for the delivery to wait.
+        source = ("g2p_intake_form_farmers f JOIN g2p_intake_form_submissions s USING (submission_id) "
+                  "WHERE s.approval_status IN ('PENDING', 'APPROVED') "
+                  "AND s.register_ingest_process_status IS DISTINCT FROM 'PROCESSED' AND "
+                  if on_form else "g2p_register_farmers f WHERE f.record_status <> 'ARCHIVED' AND ")
+        columns = "f.*, s.submission_id, s.approval_status AS form_approval_status" if on_form else "f.*"
         found: dict[str, dict[str, Any]] = {}
         for where, value in queries:
             for row in connection.execute(text(
-                    f"SELECT * FROM g2p_register_farmers WHERE {where} "  # noqa: S608
-                    "AND record_status <> 'ARCHIVED' LIMIT 2"), {"value": value}).mappings():
+                    f"SELECT {columns} FROM {source}{where} LIMIT 2"),  # noqa: S608
+                    {"value": value}).mappings():
                 found[str(row["internal_record_id"])] = dict(row)
         if len(found) > 1:
             raise WriteRefused(Code.FARMER_MISMATCH, "farm_id and national_id matched different farmers")
         return next(iter(found.values()), None)
+
+    def find_form_farmer(self, pula_id: str, fin: str | None, rid: str | None) -> dict[str, Any] | None:
+        """A farmer not registered yet, on a draft or pending form: its row there, with submission_id."""
+        with self.engine.connect() as connection:
+            return self._find(connection, pula_id, fin, rid, on_form=True)
 
     def check_can_update(self, row: dict[str, Any], pula_id: str, *, by_national_id: bool = False) -> None:
         if str(row.get("import_source") or "").upper() == "ODK":
             raise Skipped("Existing farmer came from ODK; Pula update skipped.")
         if not self.settings.allow_updates:
             raise Skipped("Existing farmer matched; updates are disabled.")
-        # The farm_id is the farmer's Mavuno ID (pula_id). Once stored it never changes here:
-        # /update may only fill it in for a farmer who has none.
+        # The farm_id is the farmer's Mavuno ID (pula_id). Once stored it never changes here.
         stored = row.get("pula_id")
         if stored == pula_id or (by_national_id and not stored):
             return
@@ -154,9 +165,10 @@ class Register:
             raise WriteRefused(Code.FARMER_MISMATCH,
                                f"national ID belongs to {record}, registered under farm_id {stored}; "
                                "a farm_id is never changed through an update")
-        hint = "; to link it, use /mavuno/imports/update" if not stored else ""
-        raise WriteRefused(Code.ID_DUPLICATE,
-                           f"national ID is already registered to {record} under a different farm_id{hint}")
+        # The registry sets no pula_id through an update, so a farmer registered without one is
+        # not linked from here.
+        held = f"under farm_id {stored}" if stored else "with no farm_id"
+        raise WriteRefused(Code.ID_DUPLICATE, f"national ID is already registered to {record} {held}")
 
     def household_of(self, head_pula_id: str) -> str:
         with self.engine.connect() as connection:
@@ -195,31 +207,27 @@ class Register:
                 "AND certificate_storage_id IS NOT NULL"),
                 {"farmer": farmer["internal_record_id"], "lands": land_ids}).scalars()}
 
-    def children(self, table: str, link: str) -> list[dict[str, Any]]:
+    def children(self, table: str, link: str, form: str | None = None) -> list[dict[str, Any]]:
+        """A record's rows in the register, or on the form `form` (a submission id)."""
         if table not in TABLES:
             raise ValueError(table)
+        where, binds = ("g2p_intake_form_{} WHERE submission_id = :form AND record_status <> 'ARCHIVED'",
+                        {"form": form}) if form else ("g2p_register_{} WHERE record_status = 'ACTIVE'", {})
         with self.engine.connect() as connection:
             return [dict(row) for row in connection.execute(text(
-                f"SELECT * FROM g2p_register_{table} WHERE link_internal_record_id = :link "  # noqa: S608
-                "AND record_status = 'ACTIVE' ORDER BY created_at, internal_record_id"),
-                {"link": link}).mappings()]
+                f"SELECT * FROM {where.format(table)} AND link_internal_record_id = :link "  # noqa: S608
+                "ORDER BY created_at, internal_record_id"), {"link": link, **binds}).mappings()]
 
-    def record(self, table: str, record_id: str) -> dict[str, Any] | None:
+    def record(self, table: str, record_id: str, form: str | None = None) -> dict[str, Any] | None:
         if table not in TABLES:
             raise ValueError(table)
+        where, binds = ("g2p_intake_form_{} WHERE submission_id = :form AND", {"form": form}) if form \
+            else ("g2p_register_{} WHERE", {})
         with self.engine.connect() as connection:
             row = connection.execute(text(
-                f"SELECT * FROM g2p_register_{table} WHERE internal_record_id = :id"),  # noqa: S608
-                {"id": record_id}).mappings().first()
+                f"SELECT * FROM {where.format(table)} internal_record_id = :id"),  # noqa: S608
+                {"id": record_id, **binds}).mappings().first()
         return dict(row) if row else None
-
-    def children_on_land(self) -> bool:
-        """Whether crops, inputs and livestock hang on a land. Newer registries hang them on the farmer."""
-        with self.engine.connect() as connection:
-            master = connection.scalar(text(
-                "SELECT master_register_id FROM g2p_register_definitions WHERE register_id = :crop"),
-                {"crop": CROP_REGISTER})
-        return master != self.settings.farmer_register_id
 
     def asks_consent(self) -> bool:
         """Whether this registry has the consent question. Older ones do not."""
@@ -248,6 +256,13 @@ class Register:
         if row[2]:
             return None, f"the registry could not process the message ({row[1] or 'no reason given'})"
         return row[0], None
+
+    def received(self, sender_id: str, message_id: str) -> bool:
+        """Whether the registry took this message, whatever has become of it since."""
+        with self.engine.connect() as connection:
+            return connection.scalar(text(
+                "SELECT 1 FROM incoming_raw_data WHERE partner_id = :sender AND ingest_message_id = :message "
+                "LIMIT 1"), {"sender": sender_id, "message": message_id}) is not None
 
     def documents(self, farmer_id: str, sections: dict[str, list[dict[str, Any]]]) -> dict[str, str]:
         """The ids the registry gave a registered farmer's files, by their ref."""
@@ -296,14 +311,14 @@ class Register:
                 "SELECT change_request_id, approval_status, remarks FROM g2p_register_change_requests "
                 "WHERE change_request_id = ANY(:ids)"), {"ids": ids})}
 
-    def pending_change_requests(self, record_id: str, section_id: str) -> list[tuple[str, Any]]:
-        """(id, payload) of the undecided change requests on a record's section."""
+    def has_pending_change_request(self, record_id: str, section_id: str) -> bool:
+        """Whether a change request on this record's section waits for a decision: the registry
+        refuses another meanwhile."""
         with self.engine.connect() as connection:
-            return [(str(row[0]), row[1]) for row in connection.execute(text(
-                "SELECT r.change_request_id, p.change_payload FROM g2p_register_change_requests r "
-                "JOIN g2p_register_change_request_payloads p USING (change_request_id) "
-                "WHERE r.internal_record_id = :record AND r.section_id = :section "
-                "AND r.approval_status = 'PENDING'"), {"record": record_id, "section": section_id})]
+            return connection.scalar(text(
+                "SELECT 1 FROM g2p_register_change_requests WHERE internal_record_id = :record "
+                "AND section_id = :section AND approval_status = 'PENDING' LIMIT 1"),
+                {"record": record_id, "section": section_id}) is not None
 
     def sections(self, register_id: str) -> dict[str, Section]:
         """The sections on a register's screens, by id, read fresh: an upgrade can change them."""

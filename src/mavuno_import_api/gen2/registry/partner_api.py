@@ -1,4 +1,4 @@
-"""New farmers sent to the registry's Partner API as signed DCI messages.
+"""New farmers and updates sent to the registry's Partner API as signed DCI messages.
 
 Contract: farmer-registry docs/pula-intake.md. A resent message id gets the first answer.
 """
@@ -63,12 +63,13 @@ class PartnerApi:
     def __init__(self, settings: Settings, client: httpx.Client) -> None:
         self.settings, self.client = settings, client
 
-    def send(self, record: dict[str, Any], message_id: str) -> str:
-        """Send one farmer. The registry's correlation id."""
+    def send(self, record: dict[str, Any], message_id: str, *, update: bool = False) -> str:
+        """Send one new farmer, or one section of an update. The registry's correlation id."""
+        data_model = self.settings.partner_update_data_model if update else self.settings.partner_data_model
         try:
             response = self.client.post(
                 self.settings.partner_api_url.rstrip("/") + "/partner/ingest_data",
-                params={"data_model": self.settings.partner_data_model}, timeout=TIMEOUT_SECONDS,
+                params={"data_model": data_model}, timeout=TIMEOUT_SECONDS,
                 json=signed_envelope(dci_message(record), message_id, self.settings))
             if response.status_code != 200:
                 raise RegistryUnavailable(f"Partner API: HTTP {response.status_code}")

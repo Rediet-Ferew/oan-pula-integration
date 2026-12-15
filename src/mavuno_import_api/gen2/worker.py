@@ -17,7 +17,6 @@ from .media.files import MediaError, check_file, fetch, strip_ref
 from .queue.jobs import check_later, claim_one, retry_later, transition
 from .registry.partner_api import PartnerApi
 from .registry.register import Register
-from .registry.staff_api import StaffApi
 from .states import PREPARE_STATES, RUNNABLE_STATES, TRACK_STATES, WRITE_STATES, State
 
 _logger = logging.getLogger("mavuno_import_api.gen2.worker")
@@ -42,9 +41,7 @@ def build_context(settings: Settings) -> Context:
 
 def make_context(settings: Settings, http: httpx.Client, registry_http: httpx.Client,
                  register: Register) -> Context:
-    api = StaffApi(settings, registry_http)
-    return Context(settings, http, register, Delivery(
-        api, PartnerApi(settings, registry_http), register, settings))
+    return Context(settings, http, register, Delivery(PartnerApi(settings, registry_http), register, settings))
 
 
 # Files
@@ -173,7 +170,7 @@ def apply(session: Session, submission: Submission, outcome: Outcome, context: C
             submission.warnings = [*submission.warnings, warning]
     if outcome.kind == "sent":
         if submission.state not in TRACK_STATES:
-            # A change request is waiting for a decision as soon as it is made.
+            # An update's sections wait for their change requests' decisions as soon as they are sent.
             transition(session, submission, State.PENDING_APPROVAL if outcome.operation == "updated"
                        else State.SENT)
         else:
@@ -201,9 +198,11 @@ def apply(session: Session, submission: Submission, outcome: Outcome, context: C
 
 
 def registered(session: Session, submission: Submission, record: Any) -> list[int]:
+    """In the registry as sent. An update written on a form names no record: the farmer's own
+    submission follows the form into the register."""
     submission.internal_record_id = record.internal_record_id
     submission.functional_record_id = record.functional_record_id
-    if submission.role != "land_update":
+    if submission.role != "land_update" and record.internal_record_id:
         session.execute(delete(FarmerMap).where(FarmerMap.internal_record_id == record.internal_record_id,
                                                 FarmerMap.pula_id != submission.pula_id))
         session.merge(FarmerMap(

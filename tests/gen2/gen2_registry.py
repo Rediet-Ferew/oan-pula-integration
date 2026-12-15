@@ -1,9 +1,11 @@
-"""The registry's side of the tests: its real tables, and a stand-in for its Partner and Staff APIs.
+"""The registry's side of the tests: its real tables, and a stand-in for its Partner API.
 
 fixtures/registry_schema.sql is dumped from a running registry's database (tables only, no
 rows), so a column the service gets wrong fails here. The stand-in keeps the registry's
-rules that matter to us: the signature on a message, a message id taken once, the CSRF pair, one undecided change request per record and section, and the fields a
-section's screen allows.
+rules that matter to us: the signature on a message, a message id taken once, and for an
+update (farmer-registry pula_ingest.py) the sections and fields it may set, phones and lands
+matched by phone number and land id, one undecided change request per record and section, and
+a farmer on a pending form changed on the form, only in rows it has.
 """
 import base64
 import hashlib
@@ -27,11 +29,9 @@ REGISTERS = {
     "52979fdd-220c-48dd-8de0-0a434e786427": ("HouseholdMember", "household_members", HOUSEHOLD),
     "c4f1d8e2-7a9b-4c5d-8e6f-1a2b3c4d5e6f": ("FarmerPhone", "farmer_phones", FARMER),
     "493153d5-07ef-4743-8efd-07f4099772b9": ("Land", "lands", FARMER),
-    "5fa096f8-ffdc-4b0a-ab16-9ca386c23310": ("Crop", "crops", "493153d5-07ef-4743-8efd-07f4099772b9"),
-    "18df8370-3e9a-493f-aa27-fc1b9e05629c": ("FarmInputs", "farm_inputs",
-                                             "493153d5-07ef-4743-8efd-07f4099772b9"),
-    "4bcb88a3-fc5e-44d2-abc6-e2c68670c5bb": ("Livestock", "livestocks",
-                                             "493153d5-07ef-4743-8efd-07f4099772b9"),
+    "5fa096f8-ffdc-4b0a-ab16-9ca386c23310": ("Crop", "crops", FARMER),
+    "18df8370-3e9a-493f-aa27-fc1b9e05629c": ("FarmInputs", "farm_inputs", FARMER),
+    "4bcb88a3-fc5e-44d2-abc6-e2c68670c5bb": ("Livestock", "livestocks", FARMER),
     "495f251c-83a5-4025-a307-1925712c9d0b": ("MembershipDetails", "membership_details", FARMER),
 }
 BY_TABLE = {table: register for register, (_, table, _) in REGISTERS.items()}
@@ -76,6 +76,16 @@ MESSAGE_TABLES = {"farmer_phones": "farmer_phones", "household_information": "ho
                   "hh_members": "household_members", "farmer_lands": "lands",
                   "farmer_crops_intake": "crops", "farmer_farm_inputs_intake": "farm_inputs",
                   "farmer_livestock_intake": "livestocks", "farmer_membership": "membership_details"}
+# farmer-registry pula_ingest.py: the sections an update may change, and the fields it never sets.
+UPDATE_CHILDREN = {"farmer_phones": ("farmer_phones", "phone_number"), "farmer_lands": ("lands", "land_id")}
+FARMER_UPDATE_SECTIONS = {"farmer_identity", "farmer_personal_details", "farmer_photo", "farmer_email",
+                          "farmer_socio_economic_health", "farmer_location", "farmer_documents"}
+PROTECTED = {"internal_record_id", "link_internal_record_id", "functional_record_id", "submission_id",
+             "application_reference", "record_status", "record_name", "search_text", "created_by", "created_at",
+             "last_approved_at", "last_approved_by", "pula_id", "import_source", "oan_documents",
+             "matched_household_id"}
+FORM_TABLES = ("farmers", "households", "household_members", "farmer_phones", "lands", "crops", "farm_inputs",
+               "livestocks", "membership_details")
 
 
 class Refusal(Exception):
@@ -90,6 +100,7 @@ class FakeRegistry:
         self.documents: dict[str, bytes] = {}
         self.forms: dict[str, dict[str, dict[str, dict]]] = {}  # form -> table -> row id -> row
         self.messages: dict[str, dict] = {}  # message id -> message
+        self.answers: dict[str, str] = {}  # message id -> its correlation id
         self.lacks: str | None = None  # what the form still needs: it is left as a draft
         self.fails: str | None = None  # the code the pipeline fails with
         self.down = False
@@ -119,6 +130,11 @@ class FakeRegistry:
                         for key, value in values.items() if key in columns})
             names, binds = ", ".join(row), ", ".join(f":{name}" for name in row)
             connection.execute(text(f"INSERT INTO {table} ({names}) VALUES ({binds})"), row)
+
+    def columns(self, table: str) -> set[str]:
+        with self.engine.connect() as connection:
+            return set(connection.execute(text(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = :t"), {"t": table}).scalars())
 
     def update(self, table: str, record_id: str, **values) -> None:
         values = {key: json.dumps(value) if isinstance(value, dict | list) else value
@@ -218,15 +234,22 @@ class FakeRegistry:
             return httpx.Response(200, json={"message": {
                 "error": {"code": "REQ-VAL-000", "message": reason}, "correlation_id": ""}})
         self.calls.append(("ingest_data", record))
-        if header["message_id"] not in self.messages:
-            self.messages[header["message_id"]] = message
-            self._intake(header["message_id"], record)
-        assert self.messages[header["message_id"]] == message, "the same id with another message"
+        message_id = header["message_id"]
+        if message_id not in self.messages:
+            try:
+                answer = self._update(message_id, record) if "section" in record else \
+                    self._intake(message_id, record) or "c-1"
+            except Refusal as refusal:
+                return httpx.Response(200, json={"message": {
+                    "error": {"code": "REQ-VAL-000", "message": str(refusal)}, "correlation_id": ""}})
+            self.messages[message_id] = message
+            self.answers[message_id] = answer
+        assert self.messages[message_id] == message, "the same id with another message"
         if self.lose_answer_of == "ingest_data":
             self.lose_answer_of = None
             raise httpx.ReadTimeout("lost", request=request)
         return httpx.Response(200, json={"message": {
-            "ack_status": "ACK", "error": {"code": "", "message": ""}, "correlation_id": "c-1"}})
+            "ack_status": "ACK", "error": {"code": "", "message": ""}, "correlation_id": self.answers[message_id]}})
 
     def _intake(self, message_id: str, record: dict) -> None:
         """What the registry's workers do with a message: the Pula enricher, then the form."""
@@ -261,8 +284,8 @@ class FakeRegistry:
                 reference, link = row.pop("land_ref", None), row.pop("link_land_ref", None)
                 row_id = household_id if table == "households" else lands.get(reference) or str(uuid.uuid4())
                 if table != "households":
-                    row["link_internal_record_id"] = household_id if table == "household_members" else \
-                        lands.get(link, farmer_id)
+                    # Crops, inputs and livestock hang on the farmer: the land named is not kept.
+                    row["link_internal_record_id"] = household_id if table == "household_members" else farmer_id
                 tables.setdefault(table, {})[row_id] = {**row, "internal_record_id": row_id}
         if household:
             farmer["link_internal_record_id"] = household
@@ -270,8 +293,78 @@ class FakeRegistry:
         self.insert("g2p_intake_form_submissions", submission_id=submission, approval_status="PENDING",
                     application_reference=submission[:20], remarks=self.lacks,
                     draft_status="DRAFT" if self.lacks else "FINAL")
-        self.insert("g2p_intake_form_farmers", **{**farmer, "submission_id": submission})
+        for table, rows in tables.items():
+            for row in rows.values():
+                self.insert(f"g2p_intake_form_{table}", **{**row, "submission_id": submission,
+                                                          "record_status": "ACTIVE"})
         self.forms[submission] = tables
+
+    def _update(self, message_id: str, record: dict) -> str:
+        """An update, as farmer-registry pula_ingest.py does it at once: a registered farmer's change
+        request (its id is the answer), or the farmer's form changed in place."""
+        name = record["section"]
+        assert record["import_source"] == "PULA" and set(record["sections"]) == {name}, record
+        rows = [{key: self._stored(value) for key, value in row.items()} for row in record["sections"][name]]
+        if name not in FARMER_UPDATE_SECTIONS | set(UPDATE_CHILDREN):
+            raise Refusal(f"Update {name}: not a section a partner may change")
+        if protected := sorted({key for row in rows for key in row} & PROTECTED):
+            raise Refusal(f"Pula update: {', '.join(protected)} is not set by an update")
+        if not record.get("functional_record_id"):
+            return self._update_form(record, name, rows)
+        farmers = [row for row in self.rows("g2p_register_farmers", functional_record_id=record["functional_record_id"])
+                   if row["record_status"] == "ACTIVE"]
+        if len(farmers) != 1:
+            raise Refusal("Pula update: no single active farmer has this functional_record_id")
+        farmer = str(farmers[0]["internal_record_id"])
+        if self.pending(farmer, name):
+            raise Refusal(f"Pula update: change request pending for {name}; send again once it is decided")
+        if name in UPDATE_CHILDREN:
+            table, key = UPDATE_CHILDREN[name]
+            current = {str(row[key]): row["internal_record_id"]
+                       for row in self.rows(f"g2p_register_{table}", link_internal_record_id=farmer) if row[key]}
+            change = [{**row, "edit_action": "UPDATE", "internal_record_id": current[str(row[key])]}
+                      if row.get(key) and str(row[key]) in current else
+                      {**row, "edit_action": "ADD", "internal_record_id": str(uuid.uuid4()),
+                       "link_internal_record_id": farmer} for row in rows]
+        else:
+            if len(rows) != 1:
+                raise Refusal(f"Pula update {name}: one row changes the farmer")
+            change = [{**rows[0], "edit_action": "UPDATE"}]
+        section = next(item for item in SECTIONS if item[0] == name)
+        payload = {"register_id": section[1], "section_register_id": section[2], "tab_id": f"tab-{section[1]}",
+                   "section_id": name, "internal_record_id": farmer, "change_payload": change}
+        request = self._create_change_request(payload)["change_request_id"]
+        self.calls.append(("create_change_request", payload))
+        return request
+
+    def _update_form(self, record: dict, name: str, rows: list[dict]) -> str:
+        """farmer-registry pula_ingest.py: the farmer's draft or pending form, changed in place."""
+        forms = {str(row["submission_id"]) for row in self.rows("g2p_intake_form_submissions")
+                 if row["approval_status"] == "PENDING"}
+        found = [row for row in self.rows("g2p_intake_form_farmers") if str(row["submission_id"]) in forms and (
+            row["pula_id"] == record.get("pula_id")
+            or (record.get("foundational_id")
+                and str(row["foundational_id"] or "").replace(" ", "") == record["foundational_id"])
+            or (record.get("rid") and row["rid"] == record["rid"]))]
+        if len(found) != 1:
+            raise Refusal("Pula update: no registered farmer, draft or pending form has these ids")
+        farmer = found[0]
+        submission = str(farmer["submission_id"])
+        if name in UPDATE_CHILDREN:
+            table, key = UPDATE_CHILDREN[name]
+            current = {str(row[key]): row["internal_record_id"]
+                       for row in self.rows(f"g2p_intake_form_{table}", submission_id=submission)
+                       if row["link_internal_record_id"] == farmer["internal_record_id"] and row[key]}
+            if missing := [row for row in rows if str(row.get(key)) not in current]:
+                raise Refusal(f"Pula update {name}: the form has no {key} {missing[0].get(key)}; add it on the form")
+            pairs = [(f"g2p_intake_form_{table}", current[str(row[key])], row) for row in rows]
+        else:
+            assert len(rows) == 1
+            pairs = [("g2p_intake_form_farmers", farmer["internal_record_id"], rows[0])]
+        for table, record_id, row in pairs:
+            columns = self.columns(table)
+            self.update(table, record_id, **{key: value for key, value in row.items() if key in columns})
+        return f"intake-form:{submission}"
 
     def _stored(self, value):
         if not (isinstance(value, dict) and value.get("__type") == "File"):
@@ -294,10 +387,13 @@ class FakeRegistry:
         """What the approvers and the registry's workers do: the form's rows join the register."""
         waiting = self.waiting_forms()
         for submission in waiting:
-            tables = self.forms[submission]
+            # What the form holds now, updates included.
+            tables = {table: {row["internal_record_id"]: row for row in self.rows(
+                f"g2p_intake_form_{table}", submission_id=submission)} for table in FORM_TABLES}
             household = next(iter(tables.get("households", {})), None)
             for table, rows in tables.items():
                 for record_id, row in rows.items():
+                    row = {key: value for key, value in row.items() if key != "submission_id"}
                     extra = {}
                     if table in ("farmers", "households"):
                         extra["functional_record_id"] = f"FR-{record_id[:8]}"
